@@ -1,0 +1,16 @@
+#ifndef AUCTION_H
+#define AUCTION_H
+
+#include <stdbool.h>
+
+#define MAX_CLIENTS 64
+
+typedef void (*DeliverLine)(int client, const char *line);
+
+bool auction_init(const char *account_file, bool demo, DeliverLine deliver);
+bool auction_command(int client, char *line);
+void auction_disconnect(int client);
+void auction_tick(void);
+int auction_timeout(void);
+
+#endif
