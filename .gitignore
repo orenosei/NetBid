@@ -1,0 +1,7 @@
+# Build outputs
+/server
+/client
+*.o
+
+# macOS metadata
+.DS_Store
