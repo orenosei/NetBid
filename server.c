@@ -175,14 +175,23 @@ static bool serve(int listener)
 int main(int argc, char **argv)
 {
     int port = argc >= 2 ? parse_port(argv[1]) : 0;
-    bool demo = argc == 3 && strcmp(argv[2], "--demo") == 0;
-    if (port == 0 || argc > 3 || (argc == 3 && !demo)) {
-        fprintf(stderr, "Usage: %s PORT [--demo]\n", argv[0]);
+    bool demo = false;
+    bool seed = true;
+    for (int i = 2; i < argc; i++) {
+        if (!demo && strcmp(argv[i], "--demo") == 0)
+            demo = true;
+        else if (seed && strcmp(argv[i], "--empty") == 0)
+            seed = false;
+        else
+            port = 0;
+    }
+    if (port == 0) {
+        fprintf(stderr, "Usage: %s PORT [--demo] [--empty]\n", argv[0]);
         return EXIT_FAILURE;
     }
 
     signal(SIGPIPE, SIG_IGN);
-    if (!auction_init("accounts.txt", demo, deliver))
+    if (!auction_init("accounts.txt", demo, seed, deliver))
         return EXIT_FAILURE;
 
     int listener = listen_on(port);
@@ -191,7 +200,8 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    printf("Auction server listening on port %d (%s)\n", port, demo ? "demo" : "normal");
+    printf("Auction server listening on port %d (%s, %s)\n",
+           port, demo ? "demo" : "normal", seed ? "sample rooms" : "empty");
     fflush(stdout);
     bool success = serve(listener);
     close(listener);

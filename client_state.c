@@ -1,0 +1,312 @@
+#include "client_state.h"
+
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static int64_t now_ms(void)
+{
+    struct timespec now = {0};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+void client_notice(ClientState *state, NoticeKind kind, const char *text)
+{
+    state->notice_kind = kind;
+    snprintf(state->notice, sizeof(state->notice), "%s", text);
+}
+
+static void record(ClientState *state, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vsnprintf(state->activity[state->activity_next],
+              sizeof(state->activity[0]), format, args);
+    va_end(args);
+    state->activity_next = (state->activity_next + 1) % CLIENT_LOG_LIMIT;
+    if (state->activity_count < CLIENT_LOG_LIMIT)
+        state->activity_count++;
+}
+
+static bool valid_field(const char *text, size_t limit, const char *forbidden)
+{
+    return text[0] != '\0' && text[strspn(text, " ")] != '\0' &&
+           strlen(text) <= limit && strpbrk(text, forbidden) == NULL;
+}
+
+static bool digits(const char *text)
+{
+    return text[0] != '\0' && text[strspn(text, "0123456789")] == '\0';
+}
+
+bool client_request(ClientState *state, Action action, int64_t id,
+                    const char *const fields[])
+{
+    if (state->pending != ACTION_NONE)
+        return false;
+
+    char line[MAX_LINE];
+    switch (action) {
+    case ACTION_LOGIN:
+        if (!valid_field(fields[0], 31, " |") || !valid_field(fields[1], 63, " |")) {
+            client_notice(state, NOTICE_ERROR, "Nhập tài khoản và mật khẩu, không dùng dấu cách.");
+            return false;
+        }
+        snprintf(line, sizeof(line), "LOGIN %s %s", fields[0], fields[1]);
+        break;
+    case ACTION_CREATE:
+        if (!valid_field(fields[0], 64, "|")) {
+            client_notice(state, NOTICE_ERROR, "Nhập tên phòng hợp lệ (tối đa 64 byte).");
+            return false;
+        }
+        snprintf(line, sizeof(line), "CREATE %s", fields[0]);
+        break;
+    case ACTION_SELL:
+        if (!valid_field(fields[0], 80, "|") || !valid_field(fields[1], 240, "|") ||
+            !digits(fields[2]) || !digits(fields[3])) {
+            client_notice(state, NOTICE_ERROR, "Nhập đủ tên, mô tả và hai mức giá bằng chữ số.");
+            return false;
+        }
+        snprintf(line, sizeof(line), "SELL %s %s %s|%s",
+                 fields[2], fields[3], fields[0], fields[1]);
+        break;
+    case ACTION_BID:
+        if (!digits(fields[0])) {
+            client_notice(state, NOTICE_ERROR, "Nhập giá bằng chữ số, ví dụ 110000.");
+            return false;
+        }
+        snprintf(line, sizeof(line), "BID %" PRId64 " %s", id, fields[0]);
+        break;
+    case ACTION_BUY:    snprintf(line, sizeof(line), "BUY %" PRId64, id); break;
+    case ACTION_JOIN:   snprintf(line, sizeof(line), "JOIN %" PRId64, id); break;
+    case ACTION_ROOMS:  strcpy(line, "ROOMS"); break;
+    case ACTION_LEAVE:  strcpy(line, "LEAVE"); break;
+    case ACTION_LOGOUT: strcpy(line, "LOGOUT"); break;
+    default: return false;
+    }
+
+    if (!queue_line(state->outgoing, line)) {
+        client_notice(state, NOTICE_ERROR, "Hàng đợi gửi đang đầy.");
+        return false;
+    }
+    state->pending = action;
+    client_notice(state, NOTICE_INFO, "Đang chờ phản hồi từ máy chủ…");
+    return true;
+}
+
+void client_refresh(ClientState *state)
+{
+    state->next_status_ms = 0;
+}
+
+void client_tick(ClientState *state)
+{
+    int64_t now = now_ms();
+    if (state->room.id != 0 && state->pending == ACTION_NONE &&
+        now >= state->next_status_ms && queue_line(state->outgoing, "STATUS"))
+        state->next_status_ms = now + 2000;
+}
+
+int client_seconds_left(const ClientState *state)
+{
+    if (state->item.deadline_ms == 0)
+        return -1;
+    int64_t remaining = state->item.deadline_ms - now_ms();
+    return remaining > 0 ? (int)((remaining + 999) / 1000) : 0;
+}
+
+static void reset_room(ClientState *state)
+{
+    state->room = (RoomInfo){0};
+    state->item = (ItemInfo){0};
+    state->activity_count = state->activity_next = 0;
+}
+
+static void receive_status(ClientState *state, const char *args)
+{
+    RoomInfo room = {0};
+    ItemInfo item = {0};
+    if (sscanf(args, "%d", &room.id) != 1 || room.id != state->room.id)
+        return;
+    int64_t seconds;
+    int text_position = 0;
+    if (sscanf(args, "%d %" SCNd64 " %" SCNd64 " %" SCNd64
+               " %31s %31s %d %d %" SCNd64 " | %n",
+               &room.id, &item.id, &item.price, &item.buy_now, item.seller,
+               item.leader, &item.waiting, &item.warnings, &seconds, &text_position) != 9 ||
+        text_position == 0) {
+        char word[16];
+        if (sscanf(args, "%*d %15s", word) == 1 && strcmp(word, "EMPTY") == 0)
+            state->item = (ItemInfo){0};
+        return;
+    }
+
+    const char *name = args + text_position;
+    const char *separator = strstr(name, " | ");
+    if (separator == NULL || seconds < 0 || seconds > 180)
+        return;
+    snprintf(item.name, sizeof(item.name), "%.*s", (int)(separator - name), name);
+    snprintf(item.description, sizeof(item.description), "%s", separator + 3);
+
+    // STATUS rounds up to seconds. Keep an existing estimate while it fits
+    // the next response so the visible countdown does not jump every refresh.
+    int64_t now = now_ms();
+    item.deadline_ms = now + seconds * 1000;
+    if (item.id == state->item.id && item.price == state->item.price &&
+        item.warnings == state->item.warnings && state->item.deadline_ms != 0 &&
+        (seconds == 0 || state->item.deadline_ms >= item.deadline_ms - 1000) &&
+        state->item.deadline_ms <= item.deadline_ms)
+        item.deadline_ms = state->item.deadline_ms;
+    state->item = item;
+}
+
+static void receive_event(ClientState *state, const char *event, const char *args)
+{
+    int room;
+    int64_t id;
+    int text_position = 0;
+    if (sscanf(args, "%d %" SCNd64 " %n", &room, &id, &text_position) != 2 ||
+        room != state->room.id)
+        return;
+    args += text_position;
+
+    int64_t price;
+    int warning;
+    char user[32], method[16];
+    if (strcmp(event, "ITEM_OPEN") == 0) {
+        record(state, "Mở bán vật phẩm #%" PRId64 ".", id);
+    } else if (strcmp(event, "BID_UPDATED") == 0 &&
+               sscanf(args, "%" SCNd64 " %31s", &price, user) == 2) {
+        if (state->item.id == id) {
+            state->item.price = price;
+            state->item.warnings = 0;
+            state->item.deadline_ms = 0;
+            strcpy(state->item.leader, user);
+        }
+        record(state, "%s đặt giá %" PRId64 " đ cho #%" PRId64 ".", user, price, id);
+    } else if (strcmp(event, "WARNING") == 0 &&
+               sscanf(args, "%d", &warning) == 1) {
+        if (state->item.id == id) {
+            state->item.warnings = warning;
+            state->item.deadline_ms = 0;
+        }
+        record(state, "Cảnh báo %d/3 cho vật phẩm #%" PRId64 ".", warning, id);
+    } else if (strcmp(event, "SOLD") == 0 &&
+               sscanf(args, "%31s %" SCNd64 " %15s",
+                      user, &price, method) == 3) {
+        state->item = (ItemInfo){0};
+        record(state, "%s %s #%" PRId64 " với giá %" PRId64 " đ.",
+               user, strcmp(method, "BUY_NOW") == 0 ? "mua ngay" : "thắng", id, price);
+        client_notice(state, NOTICE_OK, "Đã chốt giao dịch.");
+    } else if (strcmp(event, "UNSOLD") == 0) {
+        state->item = (ItemInfo){0};
+        record(state, "Vật phẩm #%" PRId64 " hết giờ, chưa bán.", id);
+    } else {
+        return;
+    }
+    client_refresh(state);
+}
+
+static void receive_error(ClientState *state, const char *code)
+{
+    static const struct { const char *code, *text; } errors[] = {
+        {"INVALID_LOGIN", "Sai tài khoản hoặc mật khẩu."},
+        {"ACCOUNT_IN_USE", "Tài khoản đang dùng ở một kết nối khác."},
+        {"ROOM_NOT_FOUND", "Phòng này không còn trong danh sách."},
+        {"ROOM_LIMIT", "Máy chủ đã đạt giới hạn số phòng."},
+        {"LEAVE_CURRENT_ROOM_FIRST", "Hãy rời phòng hiện tại trước."},
+        {"ITEM_NOT_ACTIVE", "Vật phẩm này đã kết thúc hoặc chưa mở bán."},
+        {"BID_TOO_LOW", "Giá đặt phải cao hơn giá hiện tại ít nhất 10.000 đ."},
+        {"USE_BUY_NOW", "Giá này đã đạt giá mua ngay. Hãy chọn Mua ngay."},
+        {"OWN_ITEM", "Bạn là người bán của vật phẩm này."},
+        {"ITEM_LIMIT", "Hàng đợi vật phẩm đã đầy."},
+        {"INVALID_PRICE", "Giá phải dương. Giá mua ngay phải từ giá khởi điểm trở lên."},
+        {"INVALID_ITEM_TEXT", "Kiểm tra lại tên và mô tả vật phẩm."},
+        {"USAGE", "Kiểm tra lại các trường vừa nhập."},
+        {"SERVER_FULL", "Máy chủ đã hết chỗ."}
+    };
+    state->pending = ACTION_NONE;
+    state->last_action_ok = false;
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++) {
+        if (strcmp(code, errors[i].code) == 0) {
+            client_notice(state, NOTICE_ERROR, errors[i].text);
+            return;
+        }
+    }
+    client_notice(state, NOTICE_ERROR, code);
+}
+
+static void receive_ok(ClientState *state, const char *command, const char *args)
+{
+    if (strcmp(command, "STATUS") == 0) {
+        receive_status(state, args);
+        return;
+    }
+
+    static const char *const commands[] = {
+        [ACTION_LOGIN] = "LOGIN", [ACTION_ROOMS] = "ROOMS",
+        [ACTION_CREATE] = "CREATE", [ACTION_JOIN] = "JOIN",
+        [ACTION_LEAVE] = "LEAVE", [ACTION_LOGOUT] = "LOGOUT",
+        [ACTION_SELL] = "SELL", [ACTION_BID] = "BID", [ACTION_BUY] = "BUY"
+    };
+    if (state->pending != ACTION_NONE && strcmp(command, commands[state->pending]) == 0) {
+        state->pending = ACTION_NONE;
+        state->last_action_ok = true;
+    }
+    if (strcmp(command, "LOGIN") == 0) {
+        snprintf(state->username, sizeof(state->username), "%.31s", args);
+        client_notice(state, NOTICE_OK, "Đăng nhập thành công.");
+        queue_line(state->outgoing, "ROOMS");
+    } else if (strcmp(command, "ROOMS") == 0) {
+        state->room_count = 0;
+        if (state->pending == ACTION_NONE)
+            client_notice(state, NOTICE_INFO, "Chọn một phòng hoặc tạo phòng mới.");
+    } else if (strcmp(command, "CREATE") == 0 || strcmp(command, "JOIN") == 0) {
+        reset_room(state);
+        sscanf(args, "%d | %64[^\n]", &state->room.id, state->room.name);
+        client_refresh(state);
+        client_notice(state, NOTICE_OK, "Bạn đã vào phòng.");
+    } else if (strcmp(command, "LEAVE") == 0) {
+        reset_room(state);
+        queue_line(state->outgoing, "ROOMS");
+    } else if (strcmp(command, "LOGOUT") == 0) {
+        reset_room(state);
+        state->room_count = 0;
+        state->username[0] = '\0';
+        client_notice(state, NOTICE_OK, "Đã đăng xuất.");
+    } else if (strcmp(command, "SELL") == 0) {
+        int64_t id;
+        int waiting;
+        if (sscanf(args, "%" SCNd64 " %d", &id, &waiting) == 2 && waiting > 0)
+            record(state, "Đã đưa #%" PRId64 " vào hàng đợi (vị trí %d).", id, waiting);
+        client_refresh(state);
+        client_notice(state, NOTICE_OK, "Đã nhận đăng bán vật phẩm.");
+    } else if (strcmp(command, "BID") == 0) {
+        client_notice(state, NOTICE_OK, "Đã nhận giá đặt.");
+    } else if (strcmp(command, "BUY") == 0) {
+        client_notice(state, NOTICE_OK, "Đã nhận lệnh mua ngay.");
+    }
+}
+
+bool client_receive(void *context, char *line)
+{
+    ClientState *state = context;
+    char type[16], command[32];
+    int position = 0;
+    if (strncmp(line, "ROOM ", 5) == 0 && state->room_count < CLIENT_ROOM_LIMIT) {
+        RoomInfo room;
+        if (sscanf(line + 5, "%d | %64[^\n]", &room.id, room.name) == 2)
+            state->rooms[state->room_count++] = room;
+    } else if (sscanf(line, "%15s %31s %n", type, command, &position) == 2 && position > 0) {
+        if (strcmp(type, "OK") == 0)
+            receive_ok(state, command, line + position);
+        else if (strcmp(type, "ERR") == 0)
+            receive_error(state, command);
+        else if (strcmp(type, "EVENT") == 0)
+            receive_event(state, command, line + position);
+    }
+    return true;
+}

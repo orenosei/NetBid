@@ -1,5 +1,6 @@
 #include "auction.h"
 #include "io.h"
+#include "sample_data.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -37,7 +38,7 @@ typedef struct {
     size_t head;
     size_t count;
     int warnings;
-    int64_t deadline;
+    int64_t deadline;  // Zero until the first item opens, or when the queue is empty.
 } Room;
 
 typedef struct {
@@ -109,7 +110,58 @@ static const Account *find_account(const char *username)
     return NULL;
 }
 
-bool auction_init(const char *account_file, bool demo, DeliverLine deliver)
+static Room *create_room(const char *name)
+{
+    if (room_count == MAX_ROOMS)
+        return NULL;
+
+    Room *room = &rooms[room_count++];
+    room->id = (int)room_count;
+    strcpy(room->name, name);
+    return room;
+}
+
+static Item *enqueue_item(Room *room, const Account *seller, const char *name,
+                          const char *description, int64_t price, int64_t buy_now)
+{
+    if (room->count == ROOM_CAPACITY || next_item_id == INT64_MAX)
+        return NULL;
+
+    size_t tail = (room->head + room->count) % ROOM_CAPACITY;
+    Item *item = &room->items[tail];
+    *item = (Item){
+        .id = next_item_id++, .price = price, .buy_now = buy_now, .seller = seller
+    };
+    strcpy(item->name, name);
+    strcpy(item->description, description);
+    room->count++;
+    return item;
+}
+
+static bool load_samples(void)
+{
+    static const Account sample_seller = {.username = "NetBid"};
+    for (size_t i = 0; i < sizeof(sample_rooms) / sizeof(sample_rooms[0]); i++) {
+        if (!valid_text(sample_rooms[i].name, sizeof(rooms[0].name)))
+            return false;
+        Room *room = create_room(sample_rooms[i].name);
+        if (room == NULL)
+            return false;
+
+        for (size_t j = 0; j < sizeof(sample_rooms[i].items) / sizeof(SampleItem); j++) {
+            const SampleItem *sample = &sample_rooms[i].items[j];
+            if (sample->starting_price <= 0 || sample->buy_now < sample->starting_price ||
+                !valid_text(sample->name, sizeof(room->items[0].name)) ||
+                !valid_text(sample->description, sizeof(room->items[0].description)) ||
+                enqueue_item(room, &sample_seller, sample->name, sample->description,
+                             sample->starting_price, sample->buy_now) == NULL)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool auction_init(const char *account_file, bool demo, bool seed, DeliverLine deliver)
 {
     FILE *file = fopen(account_file, "r");
     if (file == NULL) {
@@ -154,6 +206,10 @@ bool auction_init(const char *account_file, bool demo, DeliverLine deliver)
     idle_ms = demo ? 6000 : 180000;
     warning_ms = demo ? 2000 : 30000;
     deliver_line = deliver;
+    if (seed && !load_samples()) {
+        fprintf(stderr, "Invalid sample auction data\n");
+        return false;
+    }
     return true;
 }
 
@@ -195,8 +251,10 @@ static void reset_timer(Room *room)
 static void open_item(Room *room)
 {
     const Item *item = active_item(room);
-    if (item == NULL)
+    if (item == NULL) {
+        room->deadline = 0;
         return;
+    }
 
     reset_timer(room);
     broadcast(room, "EVENT ITEM_OPEN %d %" PRId64 " %" PRId64 " %" PRId64
@@ -227,7 +285,7 @@ void auction_tick(void)
     for (size_t i = 0; i < room_count; i++) {
         Room *room = &rooms[i];
         Item *item = active_item(room);
-        if (item == NULL || now < room->deadline)
+        if (room->deadline == 0 || now < room->deadline)
             continue;
 
         room->warnings++;
@@ -248,7 +306,7 @@ int auction_timeout(void)
     int timeout = -1;
 
     for (size_t i = 0; i < room_count; i++) {
-        if (rooms[i].count == 0)
+        if (rooms[i].deadline == 0)
             continue;
 
         int64_t remaining = rooms[i].deadline - now;
@@ -307,13 +365,11 @@ static void enter_room(int client, char *args, bool create)
             reply(client, "ERR USAGE CREATE <room name>");
             return;
         }
-        if (room_count == MAX_ROOMS) {
+        room = create_room(args);
+        if (room == NULL) {
             reply(client, "ERR ROOM_LIMIT");
             return;
         }
-        room = &rooms[room_count++];
-        room->id = (int)room_count;
-        strcpy(room->name, args);
     } else {
         int64_t id = positive_number(args);
         if (id == 0 || id > (int64_t)room_count) {
@@ -325,6 +381,9 @@ static void enter_room(int client, char *args, bool create)
 
     sessions[client].room = room;
     reply(client, "OK %s %d | %s", create ? "CREATE" : "JOIN", room->id, room->name);
+    // Sample rooms are stocked at startup and open on their first visit.
+    if (room->count > 0 && room->deadline == 0)
+        open_item(room);
 }
 
 static void room_status(int client, Room *room)
@@ -366,22 +425,12 @@ static void sell_item(int client, Room *room, char *args)
         reply(client, "ERR INVALID_PRICE");
         return;
     }
-    if (room->count == ROOM_CAPACITY || next_item_id == INT64_MAX) {
+    Item *item = enqueue_item(room, sessions[client].account, name, description,
+                              start_price, buy_now);
+    if (item == NULL) {
         reply(client, "ERR ITEM_LIMIT");
         return;
     }
-
-    size_t tail = (room->head + room->count) % ROOM_CAPACITY;
-    Item *item = &room->items[tail];
-    *item = (Item){
-        .id = next_item_id++,
-        .price = start_price,
-        .buy_now = buy_now,
-        .seller = sessions[client].account
-    };
-    strcpy(item->name, name);
-    strcpy(item->description, description);
-    room->count++;
     reply(client, "OK SELL %" PRId64 " %zu", item->id, room->count - 1);
     if (room->count == 1)
         open_item(room);

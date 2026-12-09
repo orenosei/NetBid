@@ -4,7 +4,7 @@
 
 ## Biên dịch và chạy
 
-Cần trình biên dịch C, `make` và môi trường POSIX như macOS hoặc Linux. Mở terminal tại thư mục `Project`.
+Cần trình biên dịch C, `make` và môi trường POSIX như macOS hoặc Linux. Client dùng ncurses có hỗ trợ ký tự rộng. macOS dùng ncurses đi kèm bộ công cụ phát triển. Trên Debian hoặc Ubuntu, cài gói `libncurses-dev`. Mở terminal tại thư mục `NetBid`.
 
 ```sh
 make
@@ -17,11 +17,34 @@ Mở một terminal khác cho mỗi người dùng. Chạy tại cùng thư mụ
 ./client 127.0.0.1 8080
 ```
 
-Nếu chạy client trên máy khác trong cùng LAN, thay `127.0.0.1` bằng địa chỉ IPv4 của máy chạy server. Gõ `HELP` trong client để xem lệnh.
+Nếu chạy client trên máy khác trong cùng LAN, thay `127.0.0.1` bằng địa chỉ IPv4 của máy chạy server. Giao diện toàn màn hình dùng terminal UTF-8. Kích thước 80 cột × 24 dòng cho đủ chỗ xem giá và diễn biến, với tối thiểu 48 × 21.
+
+## Giao diện terminal
+
+1. Đăng nhập bằng tài khoản mẫu. Dùng `Tab` để chuyển ô và `Enter` để gửi.
+2. Ở danh sách phòng, dùng phím mũi tên để chọn, `Enter` để vào, `C` để tạo phòng, `R` để tải lại và `L` để đăng xuất.
+3. Trong phòng, dùng `S` để đăng bán, `B` để đặt giá, `M` để mở màn hình xác nhận mua ngay và `D` để xem đầy đủ mô tả. `R` cập nhật trạng thái, `Esc` quay lại hoặc rời phòng và `Ctrl+X` thoát.
+4. Theo dõi vật phẩm hiện tại, giá, người dẫn đầu, số vật phẩm chờ, mốc cảnh báo tiếp theo và các sự kiện trong mục **Diễn biến**. Mở hai terminal đăng nhập bằng hai tài khoản để thử cập nhật giá theo thời gian thực.
+
+Chế độ nhập lệnh vẫn dùng được qua `./client 127.0.0.1 8080 --plain`. Client cũng tự dùng chế độ này khi nhận lệnh từ pipe hoặc khi đầu ra được chuyển hướng.
 
 Server đọc `accounts.txt` trong thư mục chạy. File có các tài khoản mẫu `alice / alice123`, `bob / bob123`, `carol / carol123` và `dave / dave123`. Mỗi dòng tài khoản gồm tên người dùng và mật khẩu, cách nhau bằng dấu cách. Dòng bắt đầu bằng `#` là chú thích. Dữ liệu phòng, hàng đợi và giá được lưu trong bộ nhớ của phiên chạy server. Giao dịch trong bài thực hành kết thúc khi server công bố người mua và giá bán. Tài khoản mẫu và TCP văn bản dùng cho thực hành trên localhost hoặc LAN.
 
-## Các lệnh
+## Dữ liệu mẫu
+
+Server nạp sẵn 3 phòng, mỗi phòng có 3 vật phẩm với mô tả, giá khởi điểm và giá mua ngay.
+
+| Phòng | Vật phẩm mở bán đầu tiên |
+|---|---|
+| Góc công nghệ | Bàn phím cơ Keychron K2 |
+| Ảnh phim & Sưu tầm | Máy ảnh phim Olympus Trip 35 |
+| Nhà & Phong cách sống | Đèn bàn gốm men ngọc |
+
+Phiên bán của từng phòng mẫu bắt đầu khi có người đầu tiên vào phòng. Vật phẩm mẫu do `NetBid` đăng, nên các tài khoản demo đều có thể đặt giá hoặc mua ngay. Dữ liệu mẫu được nạp lại mỗi lần khởi động server và có thể chỉnh trong `sample_data.h`.
+
+Dùng `./server 8080 --empty` để khởi động với danh sách phòng trống. Có thể kết hợp với `--demo` để tăng tốc đồng hồ đấu giá.
+
+## Các lệnh trong chế độ `--plain`
 
 | Lệnh | Tác dụng |
 |---|---|
@@ -40,7 +63,9 @@ Server đọc `accounts.txt` trong thư mục chạy. File có các tài khoản
 
 Dùng dấu cách giữa các tham số và dấu `|` giữa tên với mô tả trong lệnh `SELL`. Tên phòng và nội dung vật phẩm có thể chứa khoảng trắng và chữ tiếng Việt.
 
-## Kịch bản demo
+## Kịch bản demo bằng lệnh
+
+Khởi động server với `./server 8080 --empty` và mở các client với `--plain` để nhập các lệnh dưới đây.
 
 1. Dùng client thứ nhất để đăng nhập và tạo phòng.
 
@@ -75,7 +100,7 @@ Dùng dấu cách giữa các tham số và dấu `|` giữa tên với mô tả
 
 5. Sau khi thấy `EVENT ITEM_OPEN` cho vật phẩm thứ hai, gõ `BUY 2` ở client của Bob. Server công bố `EVENT SOLD` với giá 150.000 đồng và phương thức `BUY_NOW`.
 
-Để quay demo, chạy `./server 8080 --demo` ngay từ đầu. Mốc chờ đầu tiên là 6 giây và hai mốc tiếp theo cách nhau 2 giây. Hãy chuẩn bị các lệnh trước khi đăng vật phẩm. Chế độ mặc định dùng 180 giây và 30 giây.
+Để quay demo theo kịch bản này, chạy `./server 8080 --empty --demo` ngay từ đầu. Mốc chờ đầu tiên là 6 giây và hai mốc tiếp theo cách nhau 2 giây. Hãy chuẩn bị các lệnh trước khi đăng vật phẩm. Chế độ mặc định dùng 180 giây và 30 giây.
 
 ## Luật và quy ước
 
@@ -93,7 +118,9 @@ Dùng dấu cách giữa các tham số và dấu `|` giữa tên với mô tả
 | `server.c` | Mở socket TCP, nhận kết nối và dùng `poll()` để theo dõi socket lắng nghe lẫn các client. Mỗi kết nối có bộ đệm nhận và hàng đợi gửi riêng. |
 | `auction.c` | Quản lý tài khoản, phiên, phòng và hàng đợi vòng. Xử lý các lệnh và quyết định khi nào mở hoặc chốt vật phẩm. |
 | `io.c` | Tách bản tin theo ký tự xuống dòng. Giữ phần lệnh chưa nhận đủ và phần bản tin chưa gửi hết qua các lần đọc/ghi. |
-| `client.c` | Dùng `poll()` để theo dõi bàn phím và socket cùng lúc. Sự kiện xuất hiện ngay khi server gửi, kể cả lúc người dùng đang chờ nhập lệnh. |
+| `client.c` | Kết nối TCP, dùng `poll()` để theo dõi bàn phím và socket, rồi chuyển dữ liệu đến trình xử lý phù hợp. |
+| `client_state.c` | Chuyển thao tác thành lệnh TCP, đọc phản hồi và sự kiện, giữ trạng thái phòng để giao diện hiển thị. Khi đang trong phòng, client dùng `STATUS` để đồng bộ hàng đợi và mốc cảnh báo. |
+| `terminal/ui.c` | Vẽ màn hình, hiển thị thông báo, đọc phím, điều khiển biểu mẫu và ẩn mật khẩu. |
 
 **Multiplexing và I/O non-blocking** lấy ý tưởng từ HW7/Bài 1. Server chỉ theo dõi `POLLOUT` khi có dữ liệu chờ gửi. Nếu `send()` gửi thiếu, server giữ vị trí đã gửi và tiếp tục khi socket sẵn sàng. Hàng đợi gửi có giới hạn. Kết nối bị đóng nếu dữ liệu chờ gửi đầy, để một client đọc chậm không chặn các phòng khác.
 

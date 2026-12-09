@@ -1,4 +1,5 @@
 #include "io.h"
+#include "terminal/ui.h"
 
 #include <errno.h>
 #include <netdb.h>
@@ -18,26 +19,11 @@ typedef struct {
     bool write_closed;
 } Client;
 
-static void print_help(void)
-{
-    puts("LOGIN <user> <password>                 Dang nhap");
-    puts("ROOMS                                   Liet ke phong");
-    puts("CREATE <ten phong>                      Tao va vao phong");
-    puts("JOIN <ma phong>                         Tham gia phong");
-    puts("LEAVE                                   Roi phong");
-    puts("STATUS                                  Xem vat pham dang ban");
-    puts("SELL <khoi diem> <mua ngay> <ten>|<mo ta>  Dang ban");
-    puts("BID <ma vat pham> <gia>                  Dat gia");
-    puts("BUY <ma vat pham>                        Mua ngay");
-    puts("LOGOUT / QUIT / HELP                     Dang xuat / thoat / tro giup");
-    fflush(stdout);
-}
-
 static bool keyboard_line(void *context, char *line)
 {
     Client *client = context;
     if (strcmp(line, "HELP") == 0) {
-        print_help();
+        terminal_plain_help();
         return true;
     }
     if (*line == '\0')
@@ -89,7 +75,7 @@ static int connect_to(const char *host, const char *port)
     return connected;
 }
 
-static bool chat(int fd)
+static bool plain_chat(int fd)
 {
     Client client = {0};
     for (;;) {
@@ -141,10 +127,75 @@ static bool chat(int fd)
     }
 }
 
+static volatile sig_atomic_t stop_requested;
+
+static void request_stop(int signal_number)
+{
+    (void)signal_number;
+    stop_requested = 1;
+}
+
+static bool terminal_chat(int fd, const char *host, const char *port)
+{
+    TerminalUI ui = {0};
+    OutputBuffer outgoing = {0};
+    LineReader incoming = {0};
+    ClientState state = {.outgoing = &outgoing};
+
+    if (!terminal_start()) {
+        fprintf(stderr, "Không thể mở giao diện terminal. Hãy dùng --plain.\n");
+        return false;
+    }
+
+    struct sigaction stop = {.sa_handler = request_stop};
+    sigemptyset(&stop.sa_mask);
+    sigaction(SIGINT, &stop, NULL);
+    sigaction(SIGTERM, &stop, NULL);
+    sigaction(SIGHUP, &stop, NULL);
+
+    bool connected = true;
+    while (!stop_requested) {
+        if (!terminal_keys(&ui, &state))
+            break;
+        client_tick(&state);
+        terminal_draw(&ui, &state, host, port);
+
+        struct pollfd fds[] = {
+            {.fd = fd, .events = POLLIN},
+            {.fd = STDIN_FILENO, .events = POLLIN}
+        };
+        if (has_output(&outgoing))
+            fds[0].events |= POLLOUT;
+
+        // Also wake for countdown updates and resize events buffered by curses.
+        if (poll(fds, 2, 125) < 0) {
+            if (errno == EINTR)
+                continue;
+            connected = false;
+            break;
+        }
+        if ((fds[0].revents & (POLLERR | POLLNVAL)) ||
+            ((fds[0].revents & (POLLIN | POLLHUP)) &&
+             read_lines(fd, &incoming, client_receive, &state) != READ_OK) ||
+            ((fds[0].revents & POLLOUT) && !flush_output(fd, &outgoing))) {
+            connected = false;
+            break;
+        }
+        if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))
+            break;
+    }
+
+    terminal_stop();
+    if (!connected)
+        fprintf(stderr, "Mất kết nối tới máy chủ %s:%s.\n", host, port);
+    return connected;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 3 || parse_port(argv[2]) == 0) {
-        fprintf(stderr, "Usage: %s HOST PORT\n", argv[0]);
+    bool plain = argc == 4 && strcmp(argv[3], "--plain") == 0;
+    if ((argc != 3 && !plain) || parse_port(argv[2]) == 0) {
+        fprintf(stderr, "Usage: %s HOST PORT [--plain]\n", argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -158,9 +209,14 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    puts("Connected. Type HELP for commands.");
-    fflush(stdout);
-    bool success = chat(fd);
+    bool success;
+    if (!plain && terminal_available()) {
+        success = terminal_chat(fd, argv[1], argv[2]);
+    } else {
+        puts("Connected. Type HELP for commands.");
+        fflush(stdout);
+        success = plain_chat(fd);
+    }
     close(fd);
     return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }

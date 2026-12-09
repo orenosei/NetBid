@@ -7,7 +7,7 @@
 
 typedef void (*DeliverLine)(int client, const char *line);
 
-bool auction_init(const char *account_file, bool demo, DeliverLine deliver);
+bool auction_init(const char *account_file, bool demo, bool seed, DeliverLine deliver);
 bool auction_command(int client, char *line);
 void auction_disconnect(int client);
 void auction_tick(void);
