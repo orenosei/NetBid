@@ -14,28 +14,30 @@
 #define MAX_ROOMS 32
 #define ROOM_CAPACITY 32
 #define WARNING_COUNT 3
+#define ITEM_NAME_SIZE 81
+#define ITEM_DESCRIPTION_SIZE 241
 
 typedef struct {
     char username[32];
     char password[64];
 } Account;
 
-typedef struct {
+typedef struct Item {
+    struct Item *next;
+    size_t position;
     int64_t id;
-    char name[81];
-    char description[241];
-    int64_t price;
-    int64_t buy_now;
+    char name[ITEM_NAME_SIZE];
+    char description[ITEM_DESCRIPTION_SIZE];
+    int64_t price, starting_price, buy_now, sold_price;
     const Account *seller;
-    const Account *leader;
+    const Account *leader, *buyer;
 } Item;
 
 typedef struct {
     int id;
     char name[65];
-    Item items[ROOM_CAPACITY];
-    size_t head;
-    size_t count;
+    Item *first, *current, *last, *last_closed;
+    size_t count, total;
     int warnings;
     int64_t deadline;  // Zero until the first item opens, or when the queue is empty.
 } Room;
@@ -126,13 +128,23 @@ static Item *enqueue_item(Room *room, const Account *seller, const char *name,
     if (room->count == ROOM_CAPACITY || next_item_id == INT64_MAX)
         return NULL;
 
-    size_t tail = (room->head + room->count) % ROOM_CAPACITY;
-    Item *item = &room->items[tail];
+    Item *item = calloc(1, sizeof(*item));
+    if (item == NULL)
+        return NULL;
     *item = (Item){
-        .id = next_item_id++, .price = price, .buy_now = buy_now, .seller = seller
+        .id = next_item_id++, .position = ++room->total,
+        .price = price, .starting_price = price, .buy_now = buy_now, .seller = seller
     };
     strcpy(item->name, name);
     strcpy(item->description, description);
+
+    if (room->last != NULL)
+        room->last->next = item;
+    else
+        room->first = item;
+    room->last = item;
+    if (room->current == NULL)
+        room->current = item;
     room->count++;
     return item;
 }
@@ -150,8 +162,8 @@ static bool load_samples(void)
         for (size_t j = 0; j < sizeof(sample_rooms[i].items) / sizeof(SampleItem); j++) {
             const SampleItem *sample = &sample_rooms[i].items[j];
             if (sample->starting_price <= 0 || sample->buy_now < sample->starting_price ||
-                !valid_text(sample->name, sizeof(room->items[0].name)) ||
-                !valid_text(sample->description, sizeof(room->items[0].description)) ||
+                !valid_text(sample->name, ITEM_NAME_SIZE) ||
+                !valid_text(sample->description, ITEM_DESCRIPTION_SIZE) ||
                 enqueue_item(room, &sample_seller, sample->name, sample->description,
                              sample->starting_price, sample->buy_now) == NULL)
                 return false;
@@ -238,7 +250,7 @@ static void broadcast(const Room *room, const char *format, ...)
 
 static Item *active_item(Room *room)
 {
-    return room->count > 0 ? &room->items[room->head] : NULL;
+    return room->current;
 }
 
 static void reset_timer(Room *room)
@@ -264,15 +276,18 @@ static void open_item(Room *room)
 static void finish_item(Room *room, const Account *buyer, int64_t price,
                         const char *method)
 {
-    const Item *item = active_item(room);
+    Item *item = active_item(room);
+    item->buyer = buyer;
+    item->sold_price = buyer != NULL ? price : 0;
     if (buyer != NULL) {
-        broadcast(room, "EVENT SOLD %d %" PRId64 " %s %" PRId64 " %s",
-                  room->id, item->id, buyer->username, price, method);
+        broadcast(room, "EVENT SOLD %d %" PRId64 " %s %" PRId64 " %s | %s",
+                  room->id, item->id, buyer->username, price, method, item->name);
     } else {
-        broadcast(room, "EVENT UNSOLD %d %" PRId64, room->id, item->id);
+        broadcast(room, "EVENT UNSOLD %d %" PRId64 " | %s", room->id, item->id, item->name);
     }
 
-    room->head = (room->head + 1) % ROOM_CAPACITY;
+    room->last_closed = item;
+    room->current = item->next;
     room->count--;
     open_item(room);
 }
@@ -395,13 +410,85 @@ static void room_status(int client, Room *room)
 
     int64_t remaining = room->deadline - now_ms();
     int64_t seconds = remaining > 0 ? (remaining + 999) / 1000 : 0;
-    const Item *next = room->count > 1 ? &room->items[(room->head + 1) % ROOM_CAPACITY] : NULL;
+    const Item *next = item->next;
     reply(client, "OK STATUS %d %" PRId64 " %" PRId64 " %" PRId64
           " %s %s %zu %d %" PRId64 " | %s | %s%s%s",
           room->id, item->id, item->price, item->buy_now, item->seller->username,
           item->leader != NULL ? item->leader->username : "-", room->count - 1,
           room->warnings, seconds, item->name, item->description,
           next != NULL ? " | " : "", next != NULL ? next->name : "");
+}
+
+static void lobby(int client)
+{
+    reply(client, "OK LOBBY %zu", room_count);
+    for (size_t i = 0; i < room_count; i++) {
+        const Room *room = &rooms[i];
+        int people = 0;
+        for (int j = 0; j < MAX_CLIENTS; j++)
+            if (sessions[j].room == room)
+                people++;
+        const char *status = room->deadline != 0 ? "ACTIVE" :
+                             room->current != NULL ? "WAIT" : "EMPTY";
+        reply(client, "LOBBY %d %d %s | %s | %s", room->id, people, status,
+              room->name, room->deadline != 0 ? room->current->name : "");
+    }
+}
+
+static const char *item_status(const Room *room, const Item *item)
+{
+    const Item *current = room->current;
+    if (current == NULL || item->position < current->position)
+        return item->buyer != NULL ? "SOLD" : "UNSOLD";
+    if (item == current)
+        return "ACTIVE";
+    return item == current->next ? "NEXT" : "WAIT";
+}
+
+static void list_items(int client, Room *room, bool preview, size_t offset)
+{
+    const Item *item = preview ? room->current : room->first;
+    if (!preview) {
+        if (offset > room->total)
+            offset = room->total;
+        for (size_t i = 0; i < offset; i++)
+            item = item->next;
+    }
+    size_t count = preview ? room->count : room->total - offset;
+    size_t limit = preview ? AUCTION_PREVIEW_SIZE : AUCTION_PAGE_SIZE;
+    if (count > limit)
+        count = limit;
+    const char *command = preview ? "QUEUE" : "ITEMS";
+    reply(client, "OK %s %d %zu %zu %zu", command, room->id,
+          offset, room->total, count);
+    for (size_t i = 0; i < count; i++, item = item->next)
+        reply(client, "%s %d %zu %" PRId64 " %s %" PRId64 " | %s",
+              command, room->id, item->position, item->id, item_status(room, item),
+              item->starting_price, item->name);
+    if (preview && room->last_closed != NULL) {
+        const Item *closed = room->last_closed;
+        reply(client, "RECENT %d %zu %" PRId64 " %s %" PRId64 " | %s",
+              room->id, closed->position, closed->id, item_status(room, closed),
+              closed->starting_price, closed->name);
+    }
+}
+
+static void item_detail(int client, const Room *room, int64_t id)
+{
+    const Item *item = room->first;
+    while (item != NULL && item->id != id)
+        item = item->next;
+    if (item == NULL) {
+        reply(client, "ERR ITEM_NOT_FOUND");
+        return;
+    }
+    size_t place = room->current != NULL && item->position >= room->current->position ?
+                   item->position - room->current->position + 1 : 0;
+    reply(client, "OK ITEM %d %zu %" PRId64 " %s %zu %" PRId64 " %" PRId64
+          " %" PRId64 " %s %s | %s | %s", room->id, item->position, item->id,
+          item_status(room, item), place, item->starting_price, item->buy_now, item->sold_price,
+          item->seller->username, item->buyer != NULL ? item->buyer->username : "-",
+          item->name, item->description);
 }
 
 static void sell_item(int client, Room *room, char *args)
@@ -417,8 +504,8 @@ static void sell_item(int client, Room *room, char *args)
     *separator = '\0';
     const char *name = trim_spaces(args);
     const char *description = trim_spaces(separator + 1);
-    if (!valid_text(name, sizeof(room->items[0].name)) ||
-        !valid_text(description, sizeof(room->items[0].description))) {
+    if (!valid_text(name, ITEM_NAME_SIZE) ||
+        !valid_text(description, ITEM_DESCRIPTION_SIZE)) {
         reply(client, "ERR INVALID_ITEM_TEXT");
         return;
     }
@@ -507,6 +594,8 @@ bool auction_command(int client, char *line)
         enter_room(client, args, true);
     } else if (strcmp(command, "JOIN") == 0) {
         enter_room(client, args, false);
+    } else if (strcmp(command, "LOBBY") == 0 && *args == '\0') {
+        lobby(client);
     } else if (session->room == NULL) {
         reply(client, "ERR JOIN_ROOM_FIRST");
     } else if (strcmp(command, "LEAVE") == 0 && *args == '\0') {
@@ -514,6 +603,21 @@ bool auction_command(int client, char *line)
         reply(client, "OK LEAVE");
     } else if (strcmp(command, "STATUS") == 0 && *args == '\0') {
         room_status(client, session->room);
+    } else if (strcmp(command, "QUEUE") == 0 && *args == '\0') {
+        list_items(client, session->room, true, 0);
+    } else if (strcmp(command, "ITEMS") == 0) {
+        size_t offset = 0;
+        if (strcmp(args, "0") != 0) {
+            int64_t parsed = positive_number(args);
+            if (parsed == 0 || (uintmax_t)parsed > SIZE_MAX) {
+                reply(client, "ERR USAGE ITEMS <offset>");
+                return true;
+            }
+            offset = (size_t)parsed;
+        }
+        list_items(client, session->room, false, offset);
+    } else if (strcmp(command, "ITEM") == 0) {
+        item_detail(client, session->room, positive_number(args));
     } else if (strcmp(command, "SELL") == 0) {
         sell_item(client, session->room, args);
     } else if (strcmp(command, "BID") == 0 || strcmp(command, "BUY") == 0) {
@@ -522,4 +626,16 @@ bool auction_command(int client, char *line)
         reply(client, "ERR UNKNOWN_COMMAND");
     }
     return true;
+}
+
+void auction_cleanup(void)
+{
+    for (size_t i = 0; i < room_count; i++) {
+        Item *item = rooms[i].first;
+        while (item != NULL) {
+            Item *next = item->next;
+            free(item);
+            item = next;
+        }
+    }
 }

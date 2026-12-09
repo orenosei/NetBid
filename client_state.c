@@ -1,5 +1,4 @@
 #include "client_state.h"
-#include "auction.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -40,6 +39,7 @@ static void record(ClientState *state, ActivityKind kind, const char *format, ..
     va_start(args, format);
     Activity *entry = &state->activity[state->activity_next];
     entry->kind = kind;
+    entry->timestamp = time(NULL);
     vsnprintf(entry->text, sizeof(entry->text), format, args);
     va_end(args);
     state->activity_next = (state->activity_next + 1) % CLIENT_LOG_LIMIT;
@@ -98,7 +98,7 @@ bool client_request(ClientState *state, Action action, int64_t id,
         break;
     case ACTION_BUY:    snprintf(line, sizeof(line), "BUY %" PRId64, id); break;
     case ACTION_JOIN:   snprintf(line, sizeof(line), "JOIN %" PRId64, id); break;
-    case ACTION_ROOMS:  strcpy(line, "ROOMS"); break;
+    case ACTION_ROOMS:  strcpy(line, "LOBBY"); break;
     case ACTION_LEAVE:  strcpy(line, "LEAVE"); break;
     case ACTION_LOGOUT: strcpy(line, "LOGOUT"); break;
     default: return false;
@@ -121,9 +121,45 @@ void client_refresh(ClientState *state)
 void client_tick(ClientState *state)
 {
     int64_t now = now_ms();
-    if (state->room.id != 0 && state->pending == ACTION_NONE &&
-        now >= state->next_status_ms && queue_line(state->outgoing, "STATUS"))
-        state->next_status_ms = now + 2000;
+    if (!state->connected || state->username[0] == '\0' ||
+        state->pending != ACTION_NONE || now < state->next_status_ms)
+        return;
+
+    if (state->room.id != 0) {
+        if (queue_line(state->outgoing, "STATUS") && queue_line(state->outgoing, "QUEUE"))
+            state->next_status_ms = now + 2000;
+    } else if (queue_line(state->outgoing, "LOBBY")) {
+        state->next_status_ms = now + 3000;
+    }
+}
+
+void client_catalog_page(ClientState *state, size_t offset)
+{
+    int64_t now = now_ms();
+    if (!state->connected || state->catalog_loading || state->room.id == 0 ||
+        (offset == state->catalog_offset && now < state->next_catalog_ms))
+        return;
+
+    char command[48];
+    snprintf(command, sizeof(command), "ITEMS %zu", offset);
+    if (queue_line(state->outgoing, command)) {
+        state->catalog_loading = true;
+        state->next_catalog_ms = now + 2000;
+    }
+}
+
+void client_item_detail(ClientState *state, int64_t id)
+{
+    int64_t now = now_ms();
+    if (!state->connected || id <= 0 || (id == state->requested_detail && now < state->next_detail_ms))
+        return;
+
+    char command[48];
+    snprintf(command, sizeof(command), "ITEM %" PRId64, id);
+    if (queue_line(state->outgoing, command)) {
+        state->requested_detail = id;
+        state->next_detail_ms = now + 2000;
+    }
 }
 
 int64_t client_min_bid(const ItemInfo *item)
@@ -148,6 +184,14 @@ static void reset_room(ClientState *state)
     state->item = (ItemInfo){0};
     state->activity_count = state->activity_next = 0;
     state->personal = (PersonalUpdate){0};
+    state->result = (AuctionResult){0};
+    state->queue_count = state->catalog_count = state->catalog_total = 0;
+    state->catalog_expected = state->catalog_offset = 0;
+    state->catalog_loading = false;
+    state->next_catalog_ms = state->next_detail_ms = 0;
+    state->requested_detail = 0;
+    state->detail = (ItemDetail){0};
+    state->last_closed = (ItemSummary){0};
 }
 
 static void receive_status(ClientState *state, const char *args)
@@ -179,7 +223,6 @@ static void receive_status(ClientState *state, const char *args)
     if (next != NULL) {
         snprintf(item.description, sizeof(item.description), "%.*s",
                  (int)(next - description), description);
-        snprintf(item.next_name, sizeof(item.next_name), "%s", next + 3);
     } else {
         snprintf(item.description, sizeof(item.description), "%s", description);
     }
@@ -210,16 +253,34 @@ static void receive_event(ClientState *state, const char *event, const char *arg
     int warning;
     char user[32], method[16], amount[32];
     if (strcmp(event, "ITEM_OPEN") == 0) {
+        ItemInfo item = {.id = id};
+        int position = 0;
+        if (sscanf(args, "%" SCNd64 " %" SCNd64 " %31s | %n",
+                   &item.price, &item.buy_now, item.seller, &position) == 3 && position > 0) {
+            const char *name = args + position;
+            const char *separator = strstr(name, " | ");
+            if (separator != NULL) {
+                snprintf(item.name, sizeof(item.name), "%.*s", (int)(separator - name), name);
+                snprintf(item.description, sizeof(item.description), "%s", separator + 3);
+                strcpy(item.leader, "-");
+                state->item = item;
+                client_price_text(amount, item.price);
+                record(state, ACTIVITY_OPEN, "Mở #%" PRId64 " · %s · %s", id, amount, item.name);
+            }
+        }
         client_refresh(state);
+        state->next_catalog_ms = state->next_detail_ms = 0;
         return;
     }
     if (strcmp(event, "BID_UPDATED") == 0 &&
         sscanf(args, "%" SCNd64 " %31s", &price, user) == 2) {
         bool my_bid = strcmp(user, state->username) == 0;
+        bool outbid = !my_bid && state->item.id == id &&
+                      strcmp(state->item.leader, state->username) == 0;
         if (my_bid)
             state->personal = (PersonalUpdate){0};
         if (state->item.id == id) {
-            if (!my_bid && strcmp(state->item.leader, state->username) == 0)
+            if (outbid)
                 state->personal = (PersonalUpdate){PERSONAL_OUTBID, id, price};
             state->item.price = price;
             state->item.warnings = 0;
@@ -227,15 +288,24 @@ static void receive_event(ClientState *state, const char *event, const char *arg
             strcpy(state->item.leader, user);
         }
         client_price_text(amount, price);
-        record(state, ACTIVITY_BID, "%s đặt %s", my_bid ? "Bạn" : user, amount);
+        record(state, outbid ? ACTIVITY_OUTBID : ACTIVITY_BID,
+               "%s đặt %s%s", my_bid ? "Bạn" : user, amount,
+               outbid ? " · Vượt giá của bạn" : "");
     } else if (strcmp(event, "WARNING") == 0 &&
-               sscanf(args, "%d", &warning) == 1) {
+               sscanf(args, "%d %" SCNd64 " %31s", &warning, &price, user) == 3) {
         if (state->item.id == id) {
             state->item.warnings = warning;
             state->item.deadline_ms = 0;
         }
-        if (warning == 2)
-            record(state, ACTIVITY_WARNING, "Sắp chốt vật phẩm #%" PRId64 ".", id);
+        if (warning == 2) {
+            if (strcmp(user, "-") != 0) {
+                client_price_text(amount, price);
+                record(state, ACTIVITY_WARNING, "Sắp chốt #%" PRId64 " · %s dẫn đầu · %s",
+                       id, user, amount);
+            } else {
+                record(state, ACTIVITY_WARNING, "Sắp chốt #%" PRId64 " · Chưa có lượt đặt", id);
+            }
+        }
     } else if (strcmp(event, "SOLD") == 0 &&
                sscanf(args, "%31s %" SCNd64 " %15s", user, &price, method) == 3) {
         bool buy_now = strcmp(method, "BUY_NOW") == 0;
@@ -245,17 +315,28 @@ static void receive_event(ClientState *state, const char *event, const char *arg
         else if (state->personal.kind == PERSONAL_OUTBID && state->personal.item_id == id)
             state->personal = (PersonalUpdate){0};
 
+        const char *name = strstr(args, " | ");
+        state->result = (AuctionResult){.kind = buy_now ? RESULT_BUY_NOW : RESULT_AUCTION,
+                                        .id = id, .price = price};
+        strcpy(state->result.buyer, user);
+        snprintf(state->result.name, sizeof(state->result.name), "%s",
+                 name != NULL ? name + 3 : state->item.id == id ? state->item.name : "");
         state->item = (ItemInfo){0};
         client_price_text(amount, price);
-        record(state, ACTIVITY_RESULT, "%s %s #%" PRId64 " · %s",
+        record(state, buy_now ? ACTIVITY_BOUGHT : ACTIVITY_WON, "%s %s #%" PRId64 " · %s",
                user, buy_now ? "mua ngay" : "thắng", id, amount);
     } else if (strcmp(event, "UNSOLD") == 0) {
+        const char *name = strstr(args, " | ");
+        state->result = (AuctionResult){.kind = RESULT_UNSOLD, .id = id};
+        snprintf(state->result.name, sizeof(state->result.name), "%s",
+                 name != NULL ? name + 3 : state->item.id == id ? state->item.name : "");
         state->item = (ItemInfo){0};
-        record(state, ACTIVITY_RESULT, "#%" PRId64 " hết giờ, chưa bán.", id);
+        record(state, ACTIVITY_UNSOLD, "#%" PRId64 " hết giờ, chưa bán.", id);
     } else {
         return;
     }
     client_refresh(state);
+    state->next_catalog_ms = state->next_detail_ms = 0;
 }
 
 static void receive_error(ClientState *state, const char *code)
@@ -266,6 +347,7 @@ static void receive_error(ClientState *state, const char *code)
         {"ROOM_NOT_FOUND", "Phòng này không còn trong danh sách."},
         {"ROOM_LIMIT", "Máy chủ đã đạt giới hạn số phòng."},
         {"LEAVE_CURRENT_ROOM_FIRST", "Hãy rời phòng hiện tại trước."},
+        {"ITEM_NOT_FOUND", "Không tìm thấy vật phẩm trong phòng."},
         {"ITEM_NOT_ACTIVE", "Vật phẩm này đã kết thúc hoặc chưa mở bán."},
         {"BID_TOO_LOW", "Giá đặt phải cao hơn giá hiện tại ít nhất 10.000 đ."},
         {"USE_BUY_NOW", "Giá này đã đạt giá mua ngay. Hãy chọn Mua ngay."},
@@ -287,6 +369,108 @@ static void receive_error(ClientState *state, const char *code)
     client_notice(state, NOTICE_ERROR, code);
 }
 
+static ItemStatus parse_item_status(const char *value)
+{
+    if (strcmp(value, "ACTIVE") == 0) return ITEM_ACTIVE;
+    if (strcmp(value, "NEXT") == 0) return ITEM_NEXT;
+    if (strcmp(value, "WAIT") == 0) return ITEM_WAIT;
+    if (strcmp(value, "SOLD") == 0) return ITEM_SOLD;
+    if (strcmp(value, "UNSOLD") == 0) return ITEM_UNSOLD;
+    return ITEM_UNKNOWN;
+}
+
+static void receive_lobby(ClientState *state, const char *args)
+{
+    if (state->lobby_count >= state->lobby_expected)
+        return;
+
+    RoomInfo room = {0};
+    char status[12];
+    int position = 0;
+    if (sscanf(args, "%d %d %11s | %n", &room.id, &room.people, status, &position) != 3 ||
+        position == 0)
+        return;
+    const char *name = args + position;
+    const char *separator = strstr(name, " | ");
+    if (separator == NULL) {
+        // The empty active name leaves the trailing separator at the end.
+        separator = strstr(name, " |");
+        if (separator == NULL)
+            return;
+    } else {
+        snprintf(room.active_name, sizeof(room.active_name), "%s", separator + 3);
+    }
+    snprintf(room.name, sizeof(room.name), "%.*s", (int)(separator - name), name);
+    room.status = parse_item_status(status);
+    state->lobby_buffer[state->lobby_count++] = room;
+    if (state->lobby_count == state->lobby_expected) {
+        memcpy(state->rooms, state->lobby_buffer, state->lobby_count * sizeof(RoomInfo));
+        state->room_count = (int)state->lobby_count;
+    }
+}
+
+static void receive_list_header(ClientState *state, const char *args, bool preview)
+{
+    int room;
+    size_t offset, total, count;
+    if (sscanf(args, "%d %zu %zu %zu", &room, &offset, &total, &count) != 4 ||
+        room != state->room.id)
+        return;
+    state->catalog_total = total;
+    if (preview) {
+        state->queue_count = 0;
+    } else {
+        state->catalog_offset = offset;
+        state->catalog_count = 0;
+        state->catalog_expected = count;
+        state->catalog_loading = count > 0;
+    }
+}
+
+static void receive_list_item(ClientState *state, const char *args, const char *list)
+{
+    int room, name_position = 0;
+    char status[12];
+    ItemSummary row = {0};
+    if (sscanf(args, "%d %zu %" SCNd64 " %11s %" SCNd64 " | %n",
+               &room, &row.position, &row.id, status, &row.starting_price, &name_position) != 5 ||
+        name_position == 0 || room != state->room.id)
+        return;
+    row.status = parse_item_status(status);
+    snprintf(row.name, sizeof(row.name), "%s", args + name_position);
+    if (strcmp(list, "RECENT") == 0) {
+        state->last_closed = row;
+    } else if (strcmp(list, "QUEUE") == 0) {
+        if (state->queue_count < AUCTION_PREVIEW_SIZE)
+            state->queue[state->queue_count++] = row;
+    } else if (state->catalog_count < AUCTION_PAGE_SIZE) {
+        state->catalog[state->catalog_count++] = row;
+        if (state->catalog_count >= state->catalog_expected)
+            state->catalog_loading = false;
+    }
+}
+
+static void receive_detail(ClientState *state, const char *args)
+{
+    ItemDetail detail = {0};
+    int room, name_position = 0;
+    char status[12];
+    if (sscanf(args, "%d %zu %" SCNd64 " %11s %zu %" SCNd64 " %" SCNd64
+               " %" SCNd64 " %31s %31s | %n", &room, &detail.item.position, &detail.item.id,
+               status, &detail.queue_position, &detail.item.starting_price,
+               &detail.buy_now, &detail.sold_price, detail.seller, detail.buyer, &name_position) != 10 ||
+        room != state->room.id || name_position == 0)
+        return;
+    const char *name = args + name_position;
+    const char *separator = strstr(name, " | ");
+    if (separator == NULL)
+        return;
+    detail.item.status = parse_item_status(status);
+    snprintf(detail.item.name, sizeof(detail.item.name), "%.*s", (int)(separator - name), name);
+    snprintf(detail.description, sizeof(detail.description), "%s", separator + 3);
+    state->detail = detail;
+}
+
 static void receive_ok(ClientState *state, const char *command, const char *args)
 {
     if (strcmp(command, "STATUS") == 0) {
@@ -295,7 +479,7 @@ static void receive_ok(ClientState *state, const char *command, const char *args
     }
 
     static const char *const commands[] = {
-        [ACTION_LOGIN] = "LOGIN", [ACTION_ROOMS] = "ROOMS",
+        [ACTION_LOGIN] = "LOGIN", [ACTION_ROOMS] = "LOBBY",
         [ACTION_CREATE] = "CREATE", [ACTION_JOIN] = "JOIN",
         [ACTION_LEAVE] = "LEAVE", [ACTION_LOGOUT] = "LOGOUT",
         [ACTION_SELL] = "SELL", [ACTION_BID] = "BID", [ACTION_BUY] = "BUY"
@@ -305,21 +489,29 @@ static void receive_ok(ClientState *state, const char *command, const char *args
         state->last_action_ok = true;
         client_notice(state, NOTICE_INFO, "");
     }
-    if (strcmp(command, "LOGIN") == 0) {
+    if (strcmp(command, "LOBBY") == 0) {
+        size_t count;
+        if (sscanf(args, "%zu", &count) == 1 && count <= CLIENT_ROOM_LIMIT) {
+            state->lobby_count = 0;
+            state->lobby_expected = count;
+            if (count == 0)
+                state->room_count = 0;
+        }
+    } else if (strcmp(command, "QUEUE") == 0 || strcmp(command, "ITEMS") == 0) {
+        receive_list_header(state, args, strcmp(command, "QUEUE") == 0);
+    } else if (strcmp(command, "ITEM") == 0) {
+        receive_detail(state, args);
+    } else if (strcmp(command, "LOGIN") == 0) {
         snprintf(state->username, sizeof(state->username), "%.31s", args);
         client_notice(state, NOTICE_OK, "Đăng nhập thành công.");
-        queue_line(state->outgoing, "ROOMS");
-    } else if (strcmp(command, "ROOMS") == 0) {
-        state->room_count = 0;
-        if (state->pending == ACTION_NONE)
-            client_notice(state, NOTICE_INFO, "Chọn một phòng hoặc tạo phòng mới.");
+        client_refresh(state);
     } else if (strcmp(command, "CREATE") == 0 || strcmp(command, "JOIN") == 0) {
         reset_room(state);
         sscanf(args, "%d | %64[^\n]", &state->room.id, state->room.name);
         client_refresh(state);
     } else if (strcmp(command, "LEAVE") == 0) {
         reset_room(state);
-        queue_line(state->outgoing, "ROOMS");
+        client_refresh(state);
     } else if (strcmp(command, "LOGOUT") == 0) {
         reset_room(state);
         state->room_count = 0;
@@ -339,10 +531,14 @@ bool client_receive(void *context, char *line)
     ClientState *state = context;
     char type[16], command[32];
     int position = 0;
-    if (strncmp(line, "ROOM ", 5) == 0 && state->room_count < CLIENT_ROOM_LIMIT) {
-        RoomInfo room;
-        if (sscanf(line + 5, "%d | %64[^\n]", &room.id, room.name) == 2)
-            state->rooms[state->room_count++] = room;
+    if (strncmp(line, "LOBBY ", 6) == 0) {
+        receive_lobby(state, line + 6);
+    } else if (strncmp(line, "QUEUE ", 6) == 0) {
+        receive_list_item(state, line + 6, "QUEUE");
+    } else if (strncmp(line, "ITEMS ", 6) == 0) {
+        receive_list_item(state, line + 6, "ITEMS");
+    } else if (strncmp(line, "RECENT ", 7) == 0) {
+        receive_list_item(state, line + 7, "RECENT");
     } else if (sscanf(line, "%15s %31s %n", type, command, &position) == 2 && position > 0) {
         if (strcmp(type, "OK") == 0)
             receive_ok(state, command, line + position);

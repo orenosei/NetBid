@@ -17,17 +17,18 @@ Mở một terminal khác cho mỗi người dùng. Chạy tại cùng thư mụ
 ./client 127.0.0.1 8080
 ```
 
-Nếu chạy client trên máy khác trong cùng LAN, thay `127.0.0.1` bằng địa chỉ IPv4 của máy chạy server. Giao diện toàn màn hình dùng terminal UTF-8. Kích thước 80 cột × 24 dòng cho đủ chỗ xem giá và diễn biến, với tối thiểu 48 × 21.
+Nếu chạy client trên máy khác trong cùng LAN, thay `127.0.0.1` bằng địa chỉ IPv4 của máy chạy server. Client cần terminal tương tác hỗ trợ UTF-8. Kích thước 80 cột × 24 dòng cho đủ chỗ xem giá và diễn biến, với tối thiểu 48 × 21.
 
 ## Giao diện terminal
 
-1. Đăng nhập bằng tài khoản mẫu. Dùng `Tab` để chuyển ô và `Enter` để gửi.
-2. Ở danh sách phòng, dùng phím mũi tên để chọn, `Enter` để vào, `C` để tạo phòng, `R` để tải lại và `L` để đăng xuất.
-3. Trong phòng, dùng `S` để đăng bán, `B` để đặt giá, `M` để mở màn hình xác nhận mua ngay và `D` để xem đầy đủ mô tả. `R` cập nhật trạng thái, `Esc` quay lại hoặc rời phòng và `Ctrl+X` thoát.
-4. Khi đặt giá, xem giá hiện tại, giá mua ngay, giá đặt tối thiểu và đồng hồ ngay trên biểu mẫu. Nhấn `Tab` để điền mức tối thiểu mới nhất và `Enter` để gửi. Nếu người khác đặt giá trong lúc bạn nhập, các mức tham chiếu tự cập nhật còn số đang nhập được giữ nguyên.
-5. Trong phòng, hàng chờ hiển thị số lượng và tên vật phẩm kế tiếp. Dòng bên trên hiển thị “Bạn đang dẫn đầu”, “Bạn vừa bị vượt giá”, “Bạn đã thắng” hoặc “Bạn đã mua ngay” khi phù hợp. Mục **Diễn biến** giữ các lượt đặt giá, cảnh báo sắp chốt và kết quả. Mở hai terminal với hai tài khoản để thử giá cập nhật theo thời gian thực.
+1. Đăng nhập bằng một tài khoản trong `accounts.txt`. Dùng `Tab` để chuyển ô và `Enter` để gửi.
+2. Danh sách phòng tự cập nhật số người, trạng thái và món đang bán. Dùng `↑↓` để chọn, `Enter` để vào, `C` để tạo, `R` để tải lại và `L` để đăng xuất.
+3. Trong phòng, dùng `B` để đặt giá, `M` để mua ngay, `S` để đăng bán và `D` để xem chi tiết món hiện tại. Màn hình hiển thị giá khởi điểm, giá hiện tại, giá mua ngay, mức đặt gợi ý, người dẫn đầu và thời gian đến mốc cảnh báo tiếp theo.
+4. Nhấn `Q` để xem toàn bộ danh mục, gồm món đang bán, món chờ, món đã bán và món kết thúc chưa bán. Dùng `↑↓` để di chuyển qua các trang, `Enter` để xem chi tiết và `Esc` để quay lại. Có thể dùng `↑↓` để cuộn mô tả dài.
+5. Khi xem phòng, màn hình kết quả xuất hiện lúc chốt, với nội dung riêng cho đấu giá thành công, mua ngay và kết thúc chưa bán. `Enter` hoặc `Esc` quay lại phòng. `K` mở lại kết quả gần nhất. Vật phẩm tiếp theo chạy theo đồng hồ của server trong lúc xem kết quả.
+6. Khi đặt giá, `Tab` điền mức tối thiểu nếu mức đó còn dưới giá mua ngay, `Enter` gửi giá. Nếu người khác đặt trong lúc bạn đang nhập, giá tham chiếu tự cập nhật còn bản nháp được giữ nguyên. `Ctrl+X` thoát client.
 
-Chế độ nhập lệnh vẫn dùng được qua `./client 127.0.0.1 8080 --plain`. Client cũng tự dùng chế độ này khi nhận lệnh từ pipe hoặc khi đầu ra được chuyển hướng.
+Terminal từ 80 cột × 24 dòng hiển thị thông tin vật phẩm cạnh hàng đợi. Với cửa sổ hẹp hơn, dùng `Q` để xem danh sách và `D` để đọc chi tiết. Nhật ký hiện giờ địa phương khi client nhận sự kiện. Đồng hồ trên giao diện ước tính thời gian hiển thị từ mốc server gửi, và server quyết định thời điểm cảnh báo, chốt hoặc mở món tiếp theo.
 
 Server đọc `accounts.txt` trong thư mục chạy. Dùng thông tin đăng nhập trong file này. Mỗi dòng tài khoản gồm tên người dùng và mật khẩu, cách nhau bằng dấu cách. Dòng bắt đầu bằng `#` là chú thích. Dữ liệu phòng, hàng đợi và giá được lưu trong bộ nhớ của phiên chạy server. Giao dịch trong bài thực hành kết thúc khi server công bố người mua và giá bán. Tài khoản mẫu và TCP văn bản dùng cho thực hành trên localhost hoặc LAN.
 
@@ -45,7 +46,7 @@ Phiên bán của từng phòng mẫu bắt đầu khi có người đầu tiên
 
 Dùng `./server 8080 --empty` để khởi động với danh sách phòng trống. Có thể kết hợp với `--demo` để tăng tốc đồng hồ đấu giá.
 
-## Các lệnh trong chế độ `--plain`
+## Các lệnh giao thức TCP
 
 | Lệnh | Tác dụng |
 |---|---|
@@ -54,54 +55,30 @@ Dùng `./server 8080 --empty` để khởi động với danh sách phòng trố
 | `CREATE <tên phòng>` | Tạo và tự vào phòng mới. |
 | `JOIN <ID phòng>` | Vào một phòng có sẵn. Dùng `LEAVE` trước khi chuyển phòng. |
 | `LEAVE` | Rời phòng hiện tại. |
+| `LOBBY` | Danh sách phòng kèm số người, trạng thái và món đang bán. |
+| `QUEUE` | Xem mục đang bán, tối đa ba mục sắp tới và mục chốt gần nhất trong phòng. |
+| `ITEMS <offset>` | Xem một trang danh mục theo thứ tự đăng, gồm cả các mục đã chốt. Bắt đầu từ `ITEMS 0`. |
+| `ITEM <ID vật phẩm>` | Xem chi tiết vật phẩm thuộc phòng hiện tại. |
 | `STATUS` | Xem vật phẩm đang bán, giá hiện tại, giá mua ngay, người dẫn đầu, số vật phẩm chờ, tên vật phẩm kế tiếp, số cảnh báo đã phát và số giây đến cảnh báo tiếp theo. |
 | `SELL <giá khởi điểm> <giá mua ngay> <tên>\|<mô tả>` | Đưa vật phẩm vào cuối hàng đợi của phòng. Giá là số nguyên dương tính bằng đồng. Giá mua ngay phải từ giá khởi điểm trở lên. |
 | `BID <ID vật phẩm> <giá>` | Đặt giá cho vật phẩm đang bán. |
 | `BUY <ID vật phẩm>` | Mua ngay vật phẩm đang bán với giá server đã lưu. |
 | `LOGOUT` | Đăng xuất và rời phòng. |
 | `QUIT` | Đóng kết nối. |
-| `HELP` | In hướng dẫn trong client. |
 
-Dùng dấu cách giữa các tham số và dấu `|` giữa tên với mô tả trong lệnh `SELL`. Tên phòng và nội dung vật phẩm có thể chứa khoảng trắng và chữ tiếng Việt.
+Client gửi các lệnh này đến server qua TCP khi người dùng thao tác trên giao diện. Bản tin dùng dấu cách giữa các tham số và dấu `|` giữa tên với mô tả trong lệnh `SELL`.
 
-## Kịch bản demo bằng lệnh
+## Kịch bản demo
 
-Khởi động server với `./server 8080 --empty` và mở các client với `--plain` để nhập các lệnh dưới đây.
+Khởi động server bằng `./server 8080 --empty`. Mở hai terminal, chạy `./client 127.0.0.1 8080` ở mỗi terminal và đăng nhập bằng hai tài khoản khác nhau.
 
-1. Dùng client thứ nhất để đăng nhập và tạo phòng.
+1. Ở client thứ nhất, nhấn `C` để tạo phòng. Ở client thứ hai, chọn phòng đó và nhấn `Enter` để vào.
+2. Ở client thứ nhất, nhấn `S` để đăng bàn phím với giá khởi điểm `100000` và giá mua ngay `250000`. Đăng tiếp chuột không dây với giá khởi điểm `50000` và giá mua ngay `150000`. Danh sách hàng đợi hiển thị chuột ở vị trí kế tiếp.
+3. Ở client thứ hai, nhấn `B`, nhập `109999` và nhấn `Enter` để xem thông báo giá dưới bước tối thiểu. Sau đó nhấn `Tab` để điền `110000` rồi nhấn `Enter` để đặt giá.
+4. Sau ba cảnh báo, màn hình kết quả công bố tài khoản thứ hai thắng bàn phím. Nhấn `Enter` để quay lại phòng và xem chuột đang bán.
+5. Ở client thứ hai, nhấn `M` rồi `Enter` để mua chuột với giá 150.000 đồng. Nhấn `Q` để xem lại hai kết quả trong danh mục.
 
-   ```text
-   LOGIN <tai_khoan_1> <mat_khau_1>
-   CREATE Phong do cu
-   ```
-
-2. Dùng client thứ hai để vào phòng. Trong một phiên server mới, phòng đầu tiên có ID `1`.
-
-   ```text
-   LOGIN <tai_khoan_2> <mat_khau_2>
-   ROOMS
-   JOIN 1
-   ```
-
-3. Từ client thứ nhất, đăng hai vật phẩm. Server phát `EVENT ITEM_OPEN` cho bàn phím và xếp chuột ngay sau nó.
-
-   ```text
-   SELL 100000 250000 Ban phim co|Da su dung
-   SELL 50000 150000 Chuot khong day|Kem dau USB
-   ```
-
-4. Từ client thứ hai, thử một giá dưới bước tối thiểu rồi đặt một giá hợp lệ.
-
-   ```text
-   BID 1 109999
-   BID 1 110000
-   ```
-
-   Server trả `ERR BID_TOO_LOW` cho giá đầu và phát `EVENT BID_UPDATED` cho giá sau. Khi hết ba cảnh báo, server công bố tài khoản thứ hai thắng vật phẩm `1`, rồi tự mở vật phẩm `2`.
-
-5. Sau khi thấy `EVENT ITEM_OPEN` cho vật phẩm thứ hai, gõ `BUY 2` ở client thứ hai. Server công bố `EVENT SOLD` với giá 150.000 đồng và phương thức `BUY_NOW`.
-
-Để quay demo theo kịch bản này, chạy `./server 8080 --empty --demo` ngay từ đầu. Mốc chờ đầu tiên là 6 giây và hai mốc tiếp theo cách nhau 2 giây. Hãy chuẩn bị các lệnh trước khi đăng vật phẩm. Chế độ mặc định dùng 180 giây và 30 giây.
+Để rút ngắn thời gian demo, chạy `./server 8080 --empty --demo`. Trong chế độ này, cảnh báo đầu tiên đến sau 6 giây và hai cảnh báo tiếp theo cách nhau 2 giây. Chuẩn bị sẵn các giá nhập trước khi mở bán.
 
 ## Luật và quy ước
 
@@ -110,7 +87,7 @@ Khởi động server với `./server 8080 --empty` và mở các client với `
 - Tính từ lượt đặt hợp lệ gần nhất, cảnh báo xuất hiện ở giây 180, 210 và 240 khi vòng lặp server hoạt động bình thường. Server chốt ngay sau lần thứ ba. Giá hợp lệ trước mốc chốt đưa đồng hồ về mốc chờ 180 giây. Lệnh bị từ chối giữ nguyên đồng hồ.
 - Với vật phẩm chưa có lượt đặt, đồng hồ bắt đầu lúc mở bán. Hết ba cảnh báo, server phát `EVENT UNSOLD` và mở vật phẩm tiếp theo.
 - Khi rời phòng hoặc mất kết nối, người dùng giải phóng tư cách thành viên. Giá đã đặt vẫn gắn với tài khoản và có thể thắng. Khi hai lệnh mua đến gần nhau, lệnh hợp lệ được server xử lý trước chốt giao dịch. ID vật phẩm giúp server nhận ra lệnh dành cho vật phẩm đã chốt.
-- Bản thực hành hỗ trợ tối đa 64 tài khoản, 64 kết nối và 32 phòng. Mỗi phòng lưu tối đa 32 vật phẩm, tính cả vật phẩm đang mở bán.
+- Bản thực hành hỗ trợ tối đa 64 tài khoản, 64 kết nối và 32 phòng. Mỗi phòng có tối đa 32 vật phẩm đang mở bán hoặc chờ bán. Danh mục giữ cả kết quả đã chốt trong phiên chạy server.
 
 ## Ý tưởng triển khai và liên hệ với bài thực hành
 
@@ -121,7 +98,8 @@ Khởi động server với `./server 8080 --empty` và mở các client với `
 | `io.c` | Tách bản tin theo ký tự xuống dòng. Giữ phần lệnh chưa nhận đủ và phần bản tin chưa gửi hết qua các lần đọc/ghi. |
 | `client.c` | Kết nối TCP, dùng `poll()` để theo dõi bàn phím và socket, rồi chuyển dữ liệu đến trình xử lý phù hợp. |
 | `client_state.c` | Chuyển thao tác thành lệnh TCP, đọc phản hồi và sự kiện, giữ trạng thái phòng để giao diện hiển thị. Khi đang trong phòng, client dùng `STATUS` để đồng bộ hàng đợi và mốc cảnh báo. |
-| `terminal/ui.c` | Vẽ màn hình, hiển thị thông báo, đọc phím, điều khiển biểu mẫu và ẩn mật khẩu. |
+| `terminal/ui.c` | Quản lý ncurses, điều hướng, biểu mẫu, thông báo và các hàm vẽ cơ bản. |
+| `terminal/views.c` | Bố trí màn hình danh sách phòng, phòng đấu giá, danh mục, chi tiết và kết quả. |
 
 **Multiplexing và I/O non-blocking** lấy ý tưởng từ HW7/Bài 1. Server chỉ theo dõi `POLLOUT` khi có dữ liệu chờ gửi. Nếu `send()` gửi thiếu, server giữ vị trí đã gửi và tiếp tục khi socket sẵn sàng. Hàng đợi gửi có giới hạn. Kết nối bị đóng nếu dữ liệu chờ gửi đầy, để một client đọc chậm không chặn các phòng khác.
 

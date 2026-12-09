@@ -197,6 +197,7 @@ int main(int argc, char **argv)
     int listener = listen_on(port);
     if (listener < 0) {
         perror("listen setup");
+        auction_cleanup();
         return EXIT_FAILURE;
     }
 
@@ -205,5 +206,6 @@ int main(int argc, char **argv)
     fflush(stdout);
     bool success = serve(listener);
     close(listener);
+    auction_cleanup();
     return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }

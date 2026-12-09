@@ -1,4 +1,4 @@
-#include "ui.h"
+#include "views.h"
 
 #include <curses.h>
 #include <inttypes.h>
@@ -12,8 +12,6 @@
 #include <unistd.h>
 #include <wchar.h>
 #include <wctype.h>
-
-enum { HEADER = 1, ACCENT, GOOD, WARN, ERROR, SELECTED };
 
 typedef struct {
     const char *title;
@@ -61,12 +59,13 @@ bool terminal_start(void)
     colors = has_colors() && start_color() == OK;
     if (colors) {
         use_default_colors();
-        init_pair(HEADER, COLOR_WHITE, COLOR_BLUE);
+        init_pair(HEADER, COLOR_WHITE, COLOR_MAGENTA);
         init_pair(ACCENT, COLOR_CYAN, -1);
         init_pair(GOOD, COLOR_GREEN, -1);
         init_pair(WARN, COLOR_YELLOW, -1);
         init_pair(ERROR, COLOR_RED, -1);
         init_pair(SELECTED, COLOR_BLACK, COLOR_CYAN);
+        init_pair(PURPLE, COLOR_MAGENTA, -1);
     }
     return true;
 }
@@ -78,14 +77,14 @@ void terminal_stop(void)
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &terminal_settings);
 }
 
-static void style(int pair, int attributes)
+void style(int pair, int attributes)
 {
     if (!colors && pair == SELECTED)
         attributes |= A_REVERSE;
     attrset(attributes | (colors && pair != 0 ? COLOR_PAIR(pair) : 0));
 }
 
-static void text_at(int row, int col, int width, int pair, int attributes,
+void text_at(int row, int col, int width, int pair, int attributes,
                     const char *format, ...)
 {
     if (row < 0 || row >= LINES || col >= COLS - 1 || width <= 0)
@@ -127,7 +126,7 @@ static void text_at(int row, int col, int width, int pair, int attributes,
         mvaddnwstr(row, col, clipped, count);
 }
 
-static void rule(int row)
+void rule(int row)
 {
     style(ACCENT, A_DIM);
     mvhline(row, 2, ACS_HLINE, COLS - 4);
@@ -160,52 +159,22 @@ static void sync_form(TerminalUI *ui, ClientState *state)
         open_form(ui, ACTION_NONE, state);
         client_notice(state, NOTICE_ERROR, "Vật phẩm đã thay đổi. Hãy chọn thao tác cho vật phẩm đang bán.");
     }
-    if (state->item.id == 0 || ui->target != state->item.id)
-        ui->show_details = false;
+    if (state->room.id == 0) {
+        ui->view = VIEW_ROOM;
+        ui->selected_item = 0;
+        ui->seen_result = 0;
+    } else if (state->result.id != 0 && state->result.id != ui->seen_result) {
+        ui->seen_result = state->result.id;
+        if (ui->view == VIEW_ROOM && ui->form == ACTION_NONE)
+            ui->view = VIEW_RESULT;
+    }
+    if (state->catalog_total > 0 && ui->selected_item >= state->catalog_total)
+        ui->selected_item = state->catalog_total - 1;
     if (ui->selected_room >= state->room_count)
         ui->selected_room = state->room_count > 0 ? state->room_count - 1 : 0;
 }
 
-static void draw_rooms(const TerminalUI *ui, const ClientState *state)
-{
-    text_at(3, 2, COLS - 4, ACCENT, A_BOLD, "PHÒNG ĐẤU GIÁ");
-    text_at(4, 2, COLS - 4, 0, A_DIM, "%d phòng trên máy chủ", state->room_count);
-    rule(5);
-    if (state->room_count == 0) {
-        text_at(7, 2, COLS - 4, 0, A_BOLD, "Chưa có phòng đấu giá.");
-        text_at(8, 2, COLS - 4, 0, 0, "Nhấn C để tạo phòng đầu tiên.");
-        return;
-    }
-    int visible = LINES - 12;
-    int first = ui->selected_room < visible ? 0 : ui->selected_room - visible + 1;
-    for (int i = first; i < state->room_count && i < first + visible; i++) {
-        bool selected = i == ui->selected_room;
-        int row = 7 + i - first;
-        int pair = selected ? SELECTED : 0;
-        style(pair, 0);
-        if (selected)
-            mvhline(row, 2, ' ', COLS - 4);
-        text_at(row, 3, COLS - 6, pair, selected ? A_BOLD : 0, "%s  #%02d   %s",
-                selected ? "›" : " ", state->rooms[i].id, state->rooms[i].name);
-    }
-    if (state->room_count > visible)
-        text_at(LINES - 5, 3, COLS - 6, 0, A_DIM, "%d / %d",
-                ui->selected_room + 1, state->room_count);
-}
-
-static void draw_countdown(const ClientState *state, int row)
-{
-    int seconds = client_seconds_left(state);
-    if (seconds < 0) {
-        text_at(row, 2, COLS - 4, WARN, A_BOLD, "Đang đồng bộ thời gian…");
-        return;
-    }
-    text_at(row, 2, COLS - 4, WARN, A_BOLD, "Cảnh báo %d/3   ·   %s %02d:%02d",
-            state->item.warnings, state->item.warnings >= 2 ? "Chốt sau" : "Nhắc sau",
-            seconds / 60, seconds % 60);
-}
-
-static const char *line_end(const char *line, int limit)
+const char *line_end(const char *line, int limit)
 {
     const char *end = line;
     const char *space = NULL;
@@ -230,111 +199,6 @@ static const char *line_end(const char *line, int limit)
         end += bytes;
     }
     return *end != '\0' && space != NULL && space_column > limit - 10 ? space : end;
-}
-
-static int draw_queue(const ItemInfo *item)
-{
-    if (item->next_name[0] == '\0') {
-        text_at(10, 2, COLS - 4, 0, 0, "Chờ bán %d", item->waiting);
-        return 11;
-    }
-
-    char summary[120];
-    snprintf(summary, sizeof(summary), "Chờ %d · Tiếp: %s", item->waiting, item->next_name);
-    const char *split = line_end(summary, COLS - 4);
-    text_at(10, 2, COLS - 4, 0, 0, "%.*s", (int)(split - summary), summary);
-    if (*split == '\0')
-        return 11;
-    text_at(11, 2, COLS - 4, 0, 0, "%s", split + strspn(split, " "));
-    return 12;
-}
-
-static void draw_personal_update(const ClientState *state)
-{
-    if (state->room.id == 0)
-        return;
-
-    const PersonalUpdate *update = &state->personal;
-    if (update->kind == PERSONAL_WON || update->kind == PERSONAL_BOUGHT) {
-        char amount[32];
-        client_price_text(amount, update->price);
-        text_at(2, 2, COLS - 4, GOOD, A_BOLD, "%s #%" PRId64 " · %s",
-                update->kind == PERSONAL_WON ? "Bạn đã thắng" : "Bạn đã mua ngay",
-                update->item_id, amount);
-    } else if (state->item.id != 0 && strcmp(state->item.leader, state->username) == 0) {
-        text_at(2, 2, COLS - 4, GOOD, A_BOLD, "Bạn đang dẫn đầu");
-    } else if (update->kind == PERSONAL_OUTBID && update->item_id == state->item.id) {
-        text_at(2, 2, COLS - 4, WARN, A_BOLD, "Bạn vừa bị vượt giá");
-    } else if (state->item.id != 0 && state->item.leader[0] != '\0' &&
-               strcmp(state->item.leader, "-") != 0) {
-        text_at(2, 2, COLS - 4, 0, 0, "Dẫn đầu  %s", state->item.leader);
-    }
-}
-
-static void draw_room(const ClientState *state)
-{
-    const ItemInfo *item = &state->item;
-    text_at(3, 2, COLS - 4, ACCENT, A_BOLD, "PHÒNG #%d  /  %s",
-            state->room.id, state->room.name);
-    rule(4);
-    int countdown_row = 11;
-    if (item->id != 0) {
-        char current[32], buy[32];
-        client_price_text(current, item->price);
-        client_price_text(buy, item->buy_now);
-        text_at(5, 2, COLS - 4, 0, A_BOLD, "#%" PRId64 "  %s", item->id, item->name);
-        text_at(6, 2, COLS - 4, 0, 0, "%s", item->description);
-        text_at(7, 2, COLS - 4, 0, A_DIM, "Người bán  %s", item->seller);
-        if (COLS >= 76) {
-            text_at(8, 2, COLS / 2 - 2, GOOD, A_BOLD, "GIÁ HIỆN TẠI   %s", current);
-            text_at(8, COLS / 2, COLS / 2 - 2, ACCENT, A_BOLD, "MUA NGAY   %s", buy);
-        } else {
-            text_at(8, 2, COLS - 4, GOOD, A_BOLD, "Giá hiện tại  %s", current);
-            text_at(9, 2, COLS - 4, ACCENT, A_BOLD, "Mua ngay      %s", buy);
-        }
-        countdown_row = draw_queue(item);
-        draw_countdown(state, countdown_row);
-    } else {
-        text_at(6, 2, COLS - 4, 0, A_BOLD, "Chưa có vật phẩm đang bán.");
-        text_at(7, 2, COLS - 4, 0, 0, "Nhấn S để đăng một vật phẩm.");
-    }
-    if (countdown_row < 12)
-        rule(12);
-    text_at(13, 2, COLS - 4, ACCENT, A_BOLD, "DIỄN BIẾN");
-    if (state->activity_count == 0)
-        text_at(14, 2, COLS - 4, 0, A_DIM, "Chưa có lượt đặt giá.");
-    int available = LINES - 18;
-    for (int i = 0; i < state->activity_count && i < available; i++) {
-        int index = (state->activity_next - 1 - i + CLIENT_LOG_LIMIT) % CLIENT_LOG_LIMIT;
-        const Activity *entry = &state->activity[index];
-        int pair = entry->kind == ACTIVITY_WARNING ? WARN :
-                   entry->kind == ACTIVITY_RESULT ? ACCENT : GOOD;
-        text_at(14 + i, 2, COLS - 4, pair, i == 0 ? A_BOLD : 0,
-                "·  %s", entry->text);
-    }
-}
-
-static void draw_details(const ItemInfo *item)
-{
-    text_at(3, 2, COLS - 4, ACCENT, A_BOLD, "CHI TIẾT VẬT PHẨM");
-    rule(4);
-    char title[112];
-    snprintf(title, sizeof(title), "#%" PRId64 "  %s", item->id, item->name);
-    const char *line = title;
-    int row = 5;
-    while (*line != '\0' && row < 8) {
-        const char *end = line_end(line, COLS - 4);
-        text_at(row++, 2, COLS - 4, 0, A_BOLD, "%.*s", (int)(end - line), line);
-        line = end + strspn(end, " ");
-    }
-    text_at(row, 2, COLS - 4, 0, A_DIM, "Người bán  %s", item->seller);
-
-    line = item->description;
-    for (row += 2; *line != '\0' && row < LINES - 4; row++) {
-        const char *end = line_end(line, COLS - 4);
-        text_at(row, 2, COLS - 4, 0, 0, "%.*s", (int)(end - line), line);
-        line = end + strspn(end, " ");
-    }
 }
 
 static const char *visible_input(const char *input, size_t keep)
@@ -366,7 +230,7 @@ static void draw_transaction(const ClientState *state, bool bid)
             text_at(9, 2, COLS - 4, WARN, A_BOLD, "Chỉ còn lựa chọn mua ngay.");
         }
     }
-    draw_countdown(state, 10);
+    draw_countdown(state, 10, 2, COLS - 4);
 }
 
 static void draw_form(const TerminalUI *ui, const ClientState *state)
@@ -415,14 +279,20 @@ void terminal_draw(TerminalUI *ui, ClientState *state, const char *host, const c
     style(HEADER, A_BOLD);
     mvhline(0, 0, ' ', COLS - 1);
     text_at(0, 2, COLS - 4, HEADER, A_BOLD, "NETBID   /   ĐẤU GIÁ TRỰC TUYẾN");
-    text_at(1, 2, COLS - 4, 0, A_DIM, "%s:%s   /   %s", host, port,
-            state->username[0] == '\0' ? "Chưa đăng nhập" : state->username);
+    text_at(1, 2, 12, state->connected ? GOOD : ERROR, A_BOLD, "%s",
+            state->connected ? "Đã kết nối" : "Mất kết nối");
+    text_at(1, 15, COLS - 17, 0, 0, "%s · %s:%s",
+            state->username[0] == '\0' ? "Chưa đăng nhập" : state->username, host, port);
     draw_personal_update(state);
 
     if (ui->form != ACTION_NONE)
         draw_form(ui, state);
-    else if (ui->show_details)
-        draw_details(&state->item);
+    else if (ui->view == VIEW_CATALOG)
+        draw_catalog(ui, state);
+    else if (ui->view == VIEW_DETAIL)
+        draw_item_detail(ui, state);
+    else if (ui->view == VIEW_RESULT)
+        draw_result(state);
     else if (state->room.id == 0)
         draw_rooms(ui, state);
     else
@@ -441,7 +311,9 @@ void terminal_draw(TerminalUI *ui, ClientState *state, const char *host, const c
     }
     const char *keys;
     const char *more = "Ctrl+X  Thoát";
-    if (ui->form == ACTION_LOGIN) {
+    if (!state->connected) {
+        keys = "Mất kết nối với máy chủ";
+    } else if (ui->form == ACTION_LOGIN) {
         keys = "Tab Đổi ô   Enter Tiếp / Đăng nhập";
     } else if (ui->form == ACTION_BUY) {
         keys = "Enter Xác nhận   Esc Hủy";
@@ -451,24 +323,34 @@ void terminal_draw(TerminalUI *ui, ClientState *state, const char *host, const c
             more = "Tab Điền giá tối thiểu   Ctrl+X Thoát";
     } else if (ui->form != ACTION_NONE) {
         keys = "Tab Đổi ô   Enter Tiếp / Gửi   Esc Hủy";
-    } else if (ui->show_details) {
-        keys = "Esc Quay lại phòng";
+    } else if (ui->view == VIEW_CATALOG) {
+        keys = "↑↓ Chọn   Enter Chi tiết   Esc Quay lại";
+    } else if (ui->view == VIEW_DETAIL) {
+        keys = "↑↓ Cuộn mô tả   Esc Quay lại";
+    } else if (ui->view == VIEW_RESULT) {
+        keys = "Enter / Esc  Quay lại phòng";
+        more = "Q Danh sách   Ctrl+X Thoát";
     } else if (state->room.id == 0) {
         keys = "↑↓ Chọn   Enter Vào   C Tạo phòng";
         more = "R Làm mới   L Đăng xuất   Ctrl+X Thoát";
     } else if (state->item.id == 0) {
-        keys = "S Đăng bán";
+        keys = "S Đăng bán   Q Danh sách";
         more = "Esc Rời phòng   Ctrl+X Thoát";
     } else if (strcmp(state->item.seller, state->username) == 0) {
-        keys = "S Đăng bán   D Chi tiết";
+        keys = "S Đăng bán   D Chi tiết   Q Danh sách";
         more = "Esc Rời phòng   Ctrl+X Thoát";
     } else {
-        keys = client_min_bid(&state->item) > 0 ? "B Đặt giá   M Mua ngay   S Đăng bán"
-                                               : "M Mua ngay   S Đăng bán";
-        more = "D Chi tiết   Esc Rời phòng   Ctrl+X Thoát";
+        keys = "B Đặt giá   M Mua ngay   S Đăng bán";
+        more = COLS >= 64 ? "Q Danh sách   D Chi tiết   Esc Rời"
+                          : "Q Danh sách  D Chi tiết  Esc Rời  Ctrl+X";
     }
     text_at(LINES - 2, 2, COLS - 4, 0, A_BOLD, "%s", keys);
+    if (state->connected && state->room.id != 0 && ui->view == VIEW_ROOM &&
+        ui->form == ACTION_NONE && state->result.kind != RESULT_NONE && COLS >= 65)
+        text_at(LINES - 2, COLS - 26, 25, PURPLE, A_BOLD, "K  Kết quả gần nhất");
     text_at(LINES - 1, 2, COLS - 4, 0, A_DIM, "%s", more);
+    if (COLS >= 64 && strstr(more, "Ctrl+X") == NULL)
+        text_at(LINES - 1, COLS - 15, 13, 0, A_DIM, "Ctrl+X Thoát");
     refresh();
 }
 
@@ -518,10 +400,6 @@ static void form_key(TerminalUI *ui, ClientState *state, int key, int type)
         if (ui->field + 1 < form->count) {
             ui->field++;
         } else {
-            if (ui->form == ACTION_BID && client_min_bid(&state->item) == 0) {
-                client_notice(state, NOTICE_ERROR, "Chỉ còn giá mua ngay. Nhấn Esc để quay lại.");
-                return;
-            }
             const char *values[] = {ui->values[0], ui->values[1], ui->values[2], ui->values[3]};
             ui->submitted = client_request(state, ui->form, ui->target, values);
             if (ui->submitted && ui->form == ACTION_LOGIN)
@@ -553,12 +431,21 @@ static void room_key(TerminalUI *ui, ClientState *state, int key)
             client_request(state, ACTION_ROOMS, 0, NULL);
         else if (key == 'l' || key == 'L')
             client_request(state, ACTION_LOGOUT, 0, NULL);
-    } else if (ui->show_details) {
-        if (key == 27 || key == 'd' || key == 'D')
-            ui->show_details = false;
+    } else if (key == 'q' || key == 'Q') {
+        ui->view = VIEW_CATALOG;
+        if (state->queue_count > 0)
+            ui->selected_item = state->queue[0].position - 1;
+        else if (state->catalog_total > 0)
+            ui->selected_item = state->catalog_total - 1;
+        else
+            ui->selected_item = 0;
+    } else if ((key == 'k' || key == 'K') && state->result.kind != RESULT_NONE) {
+        ui->view = VIEW_RESULT;
     } else if ((key == 'd' || key == 'D') && state->item.id != 0) {
-        ui->target = state->item.id;
-        ui->show_details = true;
+        ui->detail_id = state->item.id;
+        ui->detail_return = VIEW_ROOM;
+        ui->detail_scroll = 0;
+        ui->view = VIEW_DETAIL;
     } else if (key == 27) {
         client_request(state, ACTION_LEAVE, 0, NULL);
     } else if (key == 's' || key == 'S') {
@@ -566,13 +453,45 @@ static void room_key(TerminalUI *ui, ClientState *state, int key)
     } else if (key == 'r' || key == 'R') {
         client_refresh(state);
     } else if (state->item.id != 0 && strcmp(state->item.seller, state->username) != 0) {
-        if (key == 'b' || key == 'B') {
-            if (client_min_bid(&state->item) > 0)
-                start_form(ui, state, ACTION_BID);
-            else
-                client_notice(state, NOTICE_INFO, "Chỉ còn lựa chọn mua ngay.");
-        } else if (key == 'm' || key == 'M')
+        if (key == 'b' || key == 'B')
+            start_form(ui, state, ACTION_BID);
+        else if (key == 'm' || key == 'M')
             start_form(ui, state, ACTION_BUY);
+    }
+}
+
+static void view_key(TerminalUI *ui, ClientState *state, int key)
+{
+    bool enter = key == '\n' || key == '\r' || key == -KEY_ENTER;
+    if (ui->view == VIEW_CATALOG) {
+        if (key == 27)
+            ui->view = VIEW_ROOM;
+        else if (key == -KEY_UP && ui->selected_item > 0)
+            ui->selected_item--;
+        else if (key == -KEY_DOWN && ui->selected_item + 1 < state->catalog_total)
+            ui->selected_item++;
+        else if (enter && ui->selected_item >= state->catalog_offset &&
+                 ui->selected_item - state->catalog_offset < state->catalog_count) {
+            ui->detail_id = state->catalog[ui->selected_item - state->catalog_offset].id;
+            ui->detail_return = VIEW_CATALOG;
+            ui->detail_scroll = 0;
+            ui->view = VIEW_DETAIL;
+        }
+    } else if (ui->view == VIEW_DETAIL) {
+        if (key == 27)
+            ui->view = ui->detail_return;
+        else if (key == -KEY_UP && ui->detail_scroll > 0)
+            ui->detail_scroll--;
+        else if (key == -KEY_DOWN && state->detail.item.id == ui->detail_id) {
+            int end = detail_body(&state->detail, -1);
+            if (end - ui->detail_scroll > LINES - 4)
+                ui->detail_scroll++;
+        }
+    } else if (ui->view == VIEW_RESULT) {
+        if (enter || key == 27)
+            ui->view = VIEW_ROOM;
+        else if (key == 'q' || key == 'Q')
+            room_key(ui, state, key);
     }
 }
 
@@ -587,23 +506,20 @@ bool terminal_keys(TerminalUI *ui, ClientState *state)
         int key = type == KEY_CODE_YES ? -(int)input : (int)input;
         if (type != KEY_CODE_YES && key == 24)
             return false;
-        if (key == -KEY_RESIZE || LINES < 21 || COLS < 48)
+        if (!state->connected && key == 27)
+            return false;
+        if (!state->connected || key == -KEY_RESIZE || LINES < 21 || COLS < 48)
             continue;
         if (ui->form != ACTION_NONE)
             form_key(ui, state, key, type);
+        else if (ui->view != VIEW_ROOM)
+            view_key(ui, state, key);
         else if (state->pending == ACTION_NONE)
             room_key(ui, state, key);
     }
+    if (ui->view == VIEW_CATALOG)
+        client_catalog_page(state, (ui->selected_item / AUCTION_PAGE_SIZE) * AUCTION_PAGE_SIZE);
+    else if (ui->view == VIEW_DETAIL)
+        client_item_detail(state, ui->detail_id);
     return true;
-}
-
-void terminal_plain_help(void)
-{
-    puts("LOGIN <user> <password>     Dang nhap");
-    puts("ROOMS / STATUS              Xem phong / vat pham dang ban");
-    puts("CREATE <ten> / JOIN <id>    Tao phong / tham gia");
-    puts("SELL <khoi diem> <mua ngay> <ten>|<mo ta>");
-    puts("BID <id> <gia> / BUY <id>   Dat gia / mua ngay");
-    puts("LEAVE / LOGOUT / QUIT       Roi phong / dang xuat / thoat");
-    fflush(stdout);
 }
