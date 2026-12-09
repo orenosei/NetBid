@@ -13,7 +13,6 @@
 #define MAX_ACCOUNTS 64
 #define MAX_ROOMS 32
 #define ROOM_CAPACITY 32
-#define MIN_INCREMENT INT64_C(10000)
 #define WARNING_COUNT 3
 
 typedef struct {
@@ -396,11 +395,13 @@ static void room_status(int client, Room *room)
 
     int64_t remaining = room->deadline - now_ms();
     int64_t seconds = remaining > 0 ? (remaining + 999) / 1000 : 0;
+    const Item *next = room->count > 1 ? &room->items[(room->head + 1) % ROOM_CAPACITY] : NULL;
     reply(client, "OK STATUS %d %" PRId64 " %" PRId64 " %" PRId64
-          " %s %s %zu %d %" PRId64 " | %s | %s",
+          " %s %s %zu %d %" PRId64 " | %s | %s%s%s",
           room->id, item->id, item->price, item->buy_now, item->seller->username,
           item->leader != NULL ? item->leader->username : "-", room->count - 1,
-          room->warnings, seconds, item->name, item->description);
+          room->warnings, seconds, item->name, item->description,
+          next != NULL ? " | " : "", next != NULL ? next->name : "");
 }
 
 static void sell_item(int client, Room *room, char *args)
@@ -461,7 +462,7 @@ static void bid_or_buy(int client, Room *room, char *args, bool buy)
         finish_item(room, buyer, item->buy_now, "BUY_NOW");
         return;
     }
-    if (price <= item->price || price - item->price < MIN_INCREMENT) {
+    if (price <= item->price || price - item->price < AUCTION_BID_INCREMENT) {
         reply(client, "ERR BID_TOO_LOW");
         return;
     }

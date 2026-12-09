@@ -133,20 +133,6 @@ static void rule(int row)
     mvhline(row, 2, ACS_HLINE, COLS - 4);
 }
 
-static void price_text(char output[32], int64_t price)
-{
-    char digits[24];
-    snprintf(digits, sizeof(digits), "%" PRId64, price);
-    size_t length = strlen(digits);
-    char *next = output;
-    for (size_t i = 0; i < length; i++) {
-        if (i > 0 && (length - i) % 3 == 0)
-            *next++ = '.';
-        *next++ = digits[i];
-    }
-    strcpy(next, " đ");
-}
-
 static void open_form(TerminalUI *ui, Action form, const ClientState *state)
 {
     ui->form = form;
@@ -154,8 +140,6 @@ static void open_form(TerminalUI *ui, Action form, const ClientState *state)
     ui->submitted = false;
     memset(ui->values, 0, sizeof(ui->values));
     ui->target = state->item.id;
-    ui->target_price = state->item.buy_now;
-    strcpy(ui->target_name, state->item.name);
 }
 
 static void sync_form(TerminalUI *ui, ClientState *state)
@@ -209,47 +193,16 @@ static void draw_rooms(const TerminalUI *ui, const ClientState *state)
                 ui->selected_room + 1, state->room_count);
 }
 
-static void draw_room(const ClientState *state)
+static void draw_countdown(const ClientState *state, int row)
 {
-    const ItemInfo *item = &state->item;
-    text_at(3, 2, COLS - 4, ACCENT, A_BOLD, "PHÒNG #%d  /  %s",
-            state->room.id, state->room.name);
-    rule(4);
-    if (item->id != 0) {
-        char current[32], buy[32];
-        price_text(current, item->price);
-        price_text(buy, item->buy_now);
-        text_at(5, 2, COLS - 4, 0, A_BOLD, "#%" PRId64 "  %s", item->id, item->name);
-        text_at(6, 2, COLS - 4, 0, 0, "%s", item->description);
-        text_at(7, 2, COLS - 4, 0, A_DIM, "Người bán  %s", item->seller);
-        if (COLS >= 76) {
-            text_at(8, 2, COLS / 2 - 2, GOOD, A_BOLD, "GIÁ HIỆN TẠI   %s", current);
-            text_at(8, COLS / 2, COLS / 2 - 2, ACCENT, A_BOLD, "MUA NGAY   %s", buy);
-        } else {
-            text_at(8, 2, COLS - 4, GOOD, A_BOLD, "Giá hiện tại  %s", current);
-            text_at(9, 2, COLS - 4, ACCENT, A_BOLD, "Mua ngay      %s", buy);
-        }
-        text_at(10, 2, COLS - 4, 0, 0, "Dẫn đầu  %s   |   Chờ bán  %d",
-                strcmp(item->leader, "-") == 0 ? "Chưa có" : item->leader, item->waiting);
-        int seconds = client_seconds_left(state);
-        if (seconds >= 0)
-            text_at(11, 2, COLS - 4, WARN, A_BOLD, "Cảnh báo %d/3   ·   Mốc tiếp theo %02d:%02d",
-                    item->warnings, seconds / 60, seconds % 60);
-        else
-            text_at(11, 2, COLS - 4, WARN, A_BOLD, "Đang đồng bộ thời gian…");
-    } else {
-        text_at(6, 2, COLS - 4, 0, A_BOLD, "Chưa có vật phẩm đang bán.");
-        text_at(7, 2, COLS - 4, 0, 0, "Nhấn S để đăng một vật phẩm.");
+    int seconds = client_seconds_left(state);
+    if (seconds < 0) {
+        text_at(row, 2, COLS - 4, WARN, A_BOLD, "Đang đồng bộ thời gian…");
+        return;
     }
-    rule(12);
-    text_at(13, 2, COLS - 4, ACCENT, A_BOLD, "DIỄN BIẾN");
-    if (state->activity_count == 0)
-        text_at(14, 2, COLS - 4, 0, A_DIM, "Sự kiện mới sẽ xuất hiện tại đây.");
-    int available = LINES - 18;
-    for (int i = 0; i < state->activity_count && i < available; i++) {
-        int index = (state->activity_next - 1 - i + CLIENT_LOG_LIMIT) % CLIENT_LOG_LIMIT;
-        text_at(14 + i, 2, COLS - 4, 0, i == 0 ? A_BOLD : A_DIM, "·  %s", state->activity[index]);
-    }
+    text_at(row, 2, COLS - 4, WARN, A_BOLD, "Cảnh báo %d/3   ·   %s %02d:%02d",
+            state->item.warnings, state->item.warnings >= 2 ? "Chốt sau" : "Nhắc sau",
+            seconds / 60, seconds % 60);
 }
 
 static const char *line_end(const char *line, int limit)
@@ -277,6 +230,88 @@ static const char *line_end(const char *line, int limit)
         end += bytes;
     }
     return *end != '\0' && space != NULL && space_column > limit - 10 ? space : end;
+}
+
+static int draw_queue(const ItemInfo *item)
+{
+    if (item->next_name[0] == '\0') {
+        text_at(10, 2, COLS - 4, 0, 0, "Chờ bán %d", item->waiting);
+        return 11;
+    }
+
+    char summary[120];
+    snprintf(summary, sizeof(summary), "Chờ %d · Tiếp: %s", item->waiting, item->next_name);
+    const char *split = line_end(summary, COLS - 4);
+    text_at(10, 2, COLS - 4, 0, 0, "%.*s", (int)(split - summary), summary);
+    if (*split == '\0')
+        return 11;
+    text_at(11, 2, COLS - 4, 0, 0, "%s", split + strspn(split, " "));
+    return 12;
+}
+
+static void draw_personal_update(const ClientState *state)
+{
+    if (state->room.id == 0)
+        return;
+
+    const PersonalUpdate *update = &state->personal;
+    if (update->kind == PERSONAL_WON || update->kind == PERSONAL_BOUGHT) {
+        char amount[32];
+        client_price_text(amount, update->price);
+        text_at(2, 2, COLS - 4, GOOD, A_BOLD, "%s #%" PRId64 " · %s",
+                update->kind == PERSONAL_WON ? "Bạn đã thắng" : "Bạn đã mua ngay",
+                update->item_id, amount);
+    } else if (state->item.id != 0 && strcmp(state->item.leader, state->username) == 0) {
+        text_at(2, 2, COLS - 4, GOOD, A_BOLD, "Bạn đang dẫn đầu");
+    } else if (update->kind == PERSONAL_OUTBID && update->item_id == state->item.id) {
+        text_at(2, 2, COLS - 4, WARN, A_BOLD, "Bạn vừa bị vượt giá");
+    } else if (state->item.id != 0 && state->item.leader[0] != '\0' &&
+               strcmp(state->item.leader, "-") != 0) {
+        text_at(2, 2, COLS - 4, 0, 0, "Dẫn đầu  %s", state->item.leader);
+    }
+}
+
+static void draw_room(const ClientState *state)
+{
+    const ItemInfo *item = &state->item;
+    text_at(3, 2, COLS - 4, ACCENT, A_BOLD, "PHÒNG #%d  /  %s",
+            state->room.id, state->room.name);
+    rule(4);
+    int countdown_row = 11;
+    if (item->id != 0) {
+        char current[32], buy[32];
+        client_price_text(current, item->price);
+        client_price_text(buy, item->buy_now);
+        text_at(5, 2, COLS - 4, 0, A_BOLD, "#%" PRId64 "  %s", item->id, item->name);
+        text_at(6, 2, COLS - 4, 0, 0, "%s", item->description);
+        text_at(7, 2, COLS - 4, 0, A_DIM, "Người bán  %s", item->seller);
+        if (COLS >= 76) {
+            text_at(8, 2, COLS / 2 - 2, GOOD, A_BOLD, "GIÁ HIỆN TẠI   %s", current);
+            text_at(8, COLS / 2, COLS / 2 - 2, ACCENT, A_BOLD, "MUA NGAY   %s", buy);
+        } else {
+            text_at(8, 2, COLS - 4, GOOD, A_BOLD, "Giá hiện tại  %s", current);
+            text_at(9, 2, COLS - 4, ACCENT, A_BOLD, "Mua ngay      %s", buy);
+        }
+        countdown_row = draw_queue(item);
+        draw_countdown(state, countdown_row);
+    } else {
+        text_at(6, 2, COLS - 4, 0, A_BOLD, "Chưa có vật phẩm đang bán.");
+        text_at(7, 2, COLS - 4, 0, 0, "Nhấn S để đăng một vật phẩm.");
+    }
+    if (countdown_row < 12)
+        rule(12);
+    text_at(13, 2, COLS - 4, ACCENT, A_BOLD, "DIỄN BIẾN");
+    if (state->activity_count == 0)
+        text_at(14, 2, COLS - 4, 0, A_DIM, "Chưa có lượt đặt giá.");
+    int available = LINES - 18;
+    for (int i = 0; i < state->activity_count && i < available; i++) {
+        int index = (state->activity_next - 1 - i + CLIENT_LOG_LIMIT) % CLIENT_LOG_LIMIT;
+        const Activity *entry = &state->activity[index];
+        int pair = entry->kind == ACTIVITY_WARNING ? WARN :
+                   entry->kind == ACTIVITY_RESULT ? ACCENT : GOOD;
+        text_at(14 + i, 2, COLS - 4, pair, i == 0 ? A_BOLD : 0,
+                "·  %s", entry->text);
+    }
 }
 
 static void draw_details(const ItemInfo *item)
@@ -311,7 +346,30 @@ static const char *visible_input(const char *input, size_t keep)
     return input + start;
 }
 
-static void draw_form(const TerminalUI *ui)
+static void draw_transaction(const ClientState *state, bool bid)
+{
+    const ItemInfo *item = &state->item;
+    char current[32], buy[32];
+    client_price_text(current, item->price);
+    client_price_text(buy, item->buy_now);
+    text_at(5, 2, COLS - 4, 0, A_BOLD, "#%" PRId64 "  %s", item->id, item->name);
+    text_at(7, 2, COLS - 4, bid ? ACCENT : 0, A_BOLD, "Giá hiện tại  %s", current);
+    text_at(8, 2, COLS - 4, bid ? 0 : GOOD, A_BOLD, "Giá mua ngay  %s", buy);
+
+    if (bid) {
+        int64_t minimum = client_min_bid(item);
+        if (minimum > 0) {
+            char price[32];
+            client_price_text(price, minimum);
+            text_at(9, 2, COLS - 4, GOOD, A_BOLD, "Giá đặt tối thiểu  %s", price);
+        } else {
+            text_at(9, 2, COLS - 4, WARN, A_BOLD, "Chỉ còn lựa chọn mua ngay.");
+        }
+    }
+    draw_countdown(state, 10);
+}
+
+static void draw_form(const TerminalUI *ui, const ClientState *state)
 {
     const FormInfo *form = &forms[ui->form];
     text_at(3, 2, COLS - 4, ACCENT, A_BOLD, "%s", form->title);
@@ -320,16 +378,10 @@ static void draw_form(const TerminalUI *ui)
     if (ui->form == ACTION_LOGIN)
         text_at(5, 2, COLS - 4, 0, 0, "Nhập thông tin tài khoản để xem các phòng đấu giá.");
     if (ui->form == ACTION_BUY || ui->form == ACTION_BID)
-        text_at(5, 2, COLS - 4, 0, A_BOLD, "#%" PRId64 "  %s", ui->target, ui->target_name);
-    if (ui->form == ACTION_BUY) {
-        char price[32];
-        price_text(price, ui->target_price);
-        text_at(7, 2, COLS - 4, GOOD, A_BOLD, "Giá mua ngay  %s", price);
-        text_at(9, 2, COLS - 4, 0, 0, "Nhấn Enter để xác nhận giao dịch.");
-    }
+        draw_transaction(state, ui->form == ACTION_BID);
 
     for (int i = 0; i < form->count; i++) {
-        int row = 7 + i * 2;
+        int row = (ui->form == ACTION_BID ? 12 : 7) + i * 2;
         bool focused = i == ui->field;
         char hidden[64];
         const char *value = ui->values[i];
@@ -365,9 +417,10 @@ void terminal_draw(TerminalUI *ui, ClientState *state, const char *host, const c
     text_at(0, 2, COLS - 4, HEADER, A_BOLD, "NETBID   /   ĐẤU GIÁ TRỰC TUYẾN");
     text_at(1, 2, COLS - 4, 0, A_DIM, "%s:%s   /   %s", host, port,
             state->username[0] == '\0' ? "Chưa đăng nhập" : state->username);
+    draw_personal_update(state);
 
     if (ui->form != ACTION_NONE)
-        draw_form(ui);
+        draw_form(ui, state);
     else if (ui->show_details)
         draw_details(&state->item);
     else if (state->room.id == 0)
@@ -392,6 +445,10 @@ void terminal_draw(TerminalUI *ui, ClientState *state, const char *host, const c
         keys = "Tab Đổi ô   Enter Tiếp / Đăng nhập";
     } else if (ui->form == ACTION_BUY) {
         keys = "Enter Xác nhận   Esc Hủy";
+    } else if (ui->form == ACTION_BID) {
+        keys = "Enter Gửi giá   Esc Hủy";
+        if (client_min_bid(&state->item) > 0)
+            more = "Tab Điền giá tối thiểu   Ctrl+X Thoát";
     } else if (ui->form != ACTION_NONE) {
         keys = "Tab Đổi ô   Enter Tiếp / Gửi   Esc Hủy";
     } else if (ui->show_details) {
@@ -400,14 +457,15 @@ void terminal_draw(TerminalUI *ui, ClientState *state, const char *host, const c
         keys = "↑↓ Chọn   Enter Vào   C Tạo phòng";
         more = "R Làm mới   L Đăng xuất   Ctrl+X Thoát";
     } else if (state->item.id == 0) {
-        keys = "S Đăng bán   R Cập nhật";
+        keys = "S Đăng bán";
         more = "Esc Rời phòng   Ctrl+X Thoát";
     } else if (strcmp(state->item.seller, state->username) == 0) {
-        keys = "S Đăng bán   D Chi tiết   R Cập nhật";
+        keys = "S Đăng bán   D Chi tiết";
         more = "Esc Rời phòng   Ctrl+X Thoát";
     } else {
-        keys = "B Đặt giá   M Mua ngay   S Đăng bán";
-        more = "D Chi tiết   R Cập nhật   Esc Rời   Ctrl+X";
+        keys = client_min_bid(&state->item) > 0 ? "B Đặt giá   M Mua ngay   S Đăng bán"
+                                               : "M Mua ngay   S Đăng bán";
+        more = "D Chi tiết   Esc Rời phòng   Ctrl+X Thoát";
     }
     text_at(LINES - 2, 2, COLS - 4, 0, A_BOLD, "%s", keys);
     text_at(LINES - 1, 2, COLS - 4, 0, A_DIM, "%s", more);
@@ -442,6 +500,15 @@ static void form_key(TerminalUI *ui, ClientState *state, int key, int type)
         return;
     if (key == 27 && ui->form != ACTION_LOGIN) {
         open_form(ui, ACTION_NONE, state);
+        client_notice(state, NOTICE_INFO, "");
+        return;
+    }
+    if (ui->form == ACTION_BID && key == '\t') {
+        int64_t minimum = client_min_bid(&state->item);
+        if (minimum > 0) {
+            snprintf(ui->values[0], sizeof(ui->values[0]), "%" PRId64, minimum);
+            client_notice(state, NOTICE_INFO, "");
+        }
         return;
     }
     if (form->count > 0 && (key == '\t' || key == -KEY_DOWN || key == -KEY_UP || key == -KEY_BTAB)) {
@@ -451,6 +518,10 @@ static void form_key(TerminalUI *ui, ClientState *state, int key, int type)
         if (ui->field + 1 < form->count) {
             ui->field++;
         } else {
+            if (ui->form == ACTION_BID && client_min_bid(&state->item) == 0) {
+                client_notice(state, NOTICE_ERROR, "Chỉ còn giá mua ngay. Nhấn Esc để quay lại.");
+                return;
+            }
             const char *values[] = {ui->values[0], ui->values[1], ui->values[2], ui->values[3]};
             ui->submitted = client_request(state, ui->form, ui->target, values);
             if (ui->submitted && ui->form == ACTION_LOGIN)
@@ -459,6 +530,12 @@ static void form_key(TerminalUI *ui, ClientState *state, int key, int type)
     } else if (form->count > 0 && (type != KEY_CODE_YES || key == -KEY_BACKSPACE)) {
         edit_field(ui->values[ui->field], form->limits[ui->field], key);
     }
+}
+
+static void start_form(TerminalUI *ui, ClientState *state, Action form)
+{
+    open_form(ui, form, state);
+    client_notice(state, NOTICE_INFO, "");
 }
 
 static void room_key(TerminalUI *ui, ClientState *state, int key)
@@ -471,7 +548,7 @@ static void room_key(TerminalUI *ui, ClientState *state, int key)
         else if ((key == '\n' || key == '\r' || key == -KEY_ENTER) && state->room_count > 0)
             client_request(state, ACTION_JOIN, state->rooms[ui->selected_room].id, NULL);
         else if (key == 'c' || key == 'C')
-            open_form(ui, ACTION_CREATE, state);
+            start_form(ui, state, ACTION_CREATE);
         else if (key == 'r' || key == 'R')
             client_request(state, ACTION_ROOMS, 0, NULL);
         else if (key == 'l' || key == 'L')
@@ -485,14 +562,17 @@ static void room_key(TerminalUI *ui, ClientState *state, int key)
     } else if (key == 27) {
         client_request(state, ACTION_LEAVE, 0, NULL);
     } else if (key == 's' || key == 'S') {
-        open_form(ui, ACTION_SELL, state);
+        start_form(ui, state, ACTION_SELL);
     } else if (key == 'r' || key == 'R') {
         client_refresh(state);
     } else if (state->item.id != 0 && strcmp(state->item.seller, state->username) != 0) {
-        if (key == 'b' || key == 'B')
-            open_form(ui, ACTION_BID, state);
-        else if (key == 'm' || key == 'M')
-            open_form(ui, ACTION_BUY, state);
+        if (key == 'b' || key == 'B') {
+            if (client_min_bid(&state->item) > 0)
+                start_form(ui, state, ACTION_BID);
+            else
+                client_notice(state, NOTICE_INFO, "Chỉ còn lựa chọn mua ngay.");
+        } else if (key == 'm' || key == 'M')
+            start_form(ui, state, ACTION_BUY);
     }
 }
 

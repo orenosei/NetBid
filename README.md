@@ -24,11 +24,12 @@ Nếu chạy client trên máy khác trong cùng LAN, thay `127.0.0.1` bằng đ
 1. Đăng nhập bằng tài khoản mẫu. Dùng `Tab` để chuyển ô và `Enter` để gửi.
 2. Ở danh sách phòng, dùng phím mũi tên để chọn, `Enter` để vào, `C` để tạo phòng, `R` để tải lại và `L` để đăng xuất.
 3. Trong phòng, dùng `S` để đăng bán, `B` để đặt giá, `M` để mở màn hình xác nhận mua ngay và `D` để xem đầy đủ mô tả. `R` cập nhật trạng thái, `Esc` quay lại hoặc rời phòng và `Ctrl+X` thoát.
-4. Theo dõi vật phẩm hiện tại, giá, người dẫn đầu, số vật phẩm chờ, mốc cảnh báo tiếp theo và các sự kiện trong mục **Diễn biến**. Mở hai terminal đăng nhập bằng hai tài khoản để thử cập nhật giá theo thời gian thực.
+4. Khi đặt giá, xem giá hiện tại, giá mua ngay, giá đặt tối thiểu và đồng hồ ngay trên biểu mẫu. Nhấn `Tab` để điền mức tối thiểu mới nhất và `Enter` để gửi. Nếu người khác đặt giá trong lúc bạn nhập, các mức tham chiếu tự cập nhật còn số đang nhập được giữ nguyên.
+5. Trong phòng, hàng chờ hiển thị số lượng và tên vật phẩm kế tiếp. Dòng bên trên hiển thị “Bạn đang dẫn đầu”, “Bạn vừa bị vượt giá”, “Bạn đã thắng” hoặc “Bạn đã mua ngay” khi phù hợp. Mục **Diễn biến** giữ các lượt đặt giá, cảnh báo sắp chốt và kết quả. Mở hai terminal với hai tài khoản để thử giá cập nhật theo thời gian thực.
 
 Chế độ nhập lệnh vẫn dùng được qua `./client 127.0.0.1 8080 --plain`. Client cũng tự dùng chế độ này khi nhận lệnh từ pipe hoặc khi đầu ra được chuyển hướng.
 
-Server đọc `accounts.txt` trong thư mục chạy. File có các tài khoản mẫu `alice / alice123`, `bob / bob123`, `carol / carol123` và `dave / dave123`. Mỗi dòng tài khoản gồm tên người dùng và mật khẩu, cách nhau bằng dấu cách. Dòng bắt đầu bằng `#` là chú thích. Dữ liệu phòng, hàng đợi và giá được lưu trong bộ nhớ của phiên chạy server. Giao dịch trong bài thực hành kết thúc khi server công bố người mua và giá bán. Tài khoản mẫu và TCP văn bản dùng cho thực hành trên localhost hoặc LAN.
+Server đọc `accounts.txt` trong thư mục chạy. Dùng thông tin đăng nhập trong file này. Mỗi dòng tài khoản gồm tên người dùng và mật khẩu, cách nhau bằng dấu cách. Dòng bắt đầu bằng `#` là chú thích. Dữ liệu phòng, hàng đợi và giá được lưu trong bộ nhớ của phiên chạy server. Giao dịch trong bài thực hành kết thúc khi server công bố người mua và giá bán. Tài khoản mẫu và TCP văn bản dùng cho thực hành trên localhost hoặc LAN.
 
 ## Dữ liệu mẫu
 
@@ -53,7 +54,7 @@ Dùng `./server 8080 --empty` để khởi động với danh sách phòng trố
 | `CREATE <tên phòng>` | Tạo và tự vào phòng mới. |
 | `JOIN <ID phòng>` | Vào một phòng có sẵn. Dùng `LEAVE` trước khi chuyển phòng. |
 | `LEAVE` | Rời phòng hiện tại. |
-| `STATUS` | Xem vật phẩm đang bán, giá hiện tại, giá mua ngay, người dẫn đầu, số vật phẩm chờ, số cảnh báo đã phát và số giây đến cảnh báo tiếp theo. |
+| `STATUS` | Xem vật phẩm đang bán, giá hiện tại, giá mua ngay, người dẫn đầu, số vật phẩm chờ, tên vật phẩm kế tiếp, số cảnh báo đã phát và số giây đến cảnh báo tiếp theo. |
 | `SELL <giá khởi điểm> <giá mua ngay> <tên>\|<mô tả>` | Đưa vật phẩm vào cuối hàng đợi của phòng. Giá là số nguyên dương tính bằng đồng. Giá mua ngay phải từ giá khởi điểm trở lên. |
 | `BID <ID vật phẩm> <giá>` | Đặt giá cho vật phẩm đang bán. |
 | `BUY <ID vật phẩm>` | Mua ngay vật phẩm đang bán với giá server đã lưu. |
@@ -70,35 +71,35 @@ Khởi động server với `./server 8080 --empty` và mở các client với `
 1. Dùng client thứ nhất để đăng nhập và tạo phòng.
 
    ```text
-   LOGIN alice alice123
+   LOGIN <tai_khoan_1> <mat_khau_1>
    CREATE Phong do cu
    ```
 
 2. Dùng client thứ hai để vào phòng. Trong một phiên server mới, phòng đầu tiên có ID `1`.
 
    ```text
-   LOGIN bob bob123
+   LOGIN <tai_khoan_2> <mat_khau_2>
    ROOMS
    JOIN 1
    ```
 
-3. Từ client của Alice, đăng hai vật phẩm. Server phát `EVENT ITEM_OPEN` cho bàn phím và xếp chuột ngay sau nó.
+3. Từ client thứ nhất, đăng hai vật phẩm. Server phát `EVENT ITEM_OPEN` cho bàn phím và xếp chuột ngay sau nó.
 
    ```text
    SELL 100000 250000 Ban phim co|Da su dung
    SELL 50000 150000 Chuot khong day|Kem dau USB
    ```
 
-4. Từ client của Bob, thử một giá dưới bước tối thiểu rồi đặt một giá hợp lệ.
+4. Từ client thứ hai, thử một giá dưới bước tối thiểu rồi đặt một giá hợp lệ.
 
    ```text
    BID 1 109999
    BID 1 110000
    ```
 
-   Server trả `ERR BID_TOO_LOW` cho giá đầu và phát `EVENT BID_UPDATED` cho giá sau. Khi hết ba cảnh báo, server công bố Bob thắng vật phẩm `1`, rồi tự mở vật phẩm `2`.
+   Server trả `ERR BID_TOO_LOW` cho giá đầu và phát `EVENT BID_UPDATED` cho giá sau. Khi hết ba cảnh báo, server công bố tài khoản thứ hai thắng vật phẩm `1`, rồi tự mở vật phẩm `2`.
 
-5. Sau khi thấy `EVENT ITEM_OPEN` cho vật phẩm thứ hai, gõ `BUY 2` ở client của Bob. Server công bố `EVENT SOLD` với giá 150.000 đồng và phương thức `BUY_NOW`.
+5. Sau khi thấy `EVENT ITEM_OPEN` cho vật phẩm thứ hai, gõ `BUY 2` ở client thứ hai. Server công bố `EVENT SOLD` với giá 150.000 đồng và phương thức `BUY_NOW`.
 
 Để quay demo theo kịch bản này, chạy `./server 8080 --empty --demo` ngay từ đầu. Mốc chờ đầu tiên là 6 giây và hai mốc tiếp theo cách nhau 2 giây. Hãy chuẩn bị các lệnh trước khi đăng vật phẩm. Chế độ mặc định dùng 180 giây và 30 giây.
 
@@ -124,7 +125,7 @@ Khởi động server với `./server 8080 --empty` và mở các client với `
 
 **Multiplexing và I/O non-blocking** lấy ý tưởng từ HW7/Bài 1. Server chỉ theo dõi `POLLOUT` khi có dữ liệu chờ gửi. Nếu `send()` gửi thiếu, server giữ vị trí đã gửi và tiếp tục khi socket sẵn sàng. Hàng đợi gửi có giới hạn. Kết nối bị đóng nếu dữ liệu chờ gửi đầy, để một client đọc chậm không chặn các phòng khác.
 
-**Giao thức theo dòng và phiên đăng nhập** lấy ý tưởng từ HW7/Bài 2. Mỗi lệnh và bản tin kết thúc bằng ký tự xuống dòng. `OK` và `ERR` là phản hồi riêng cho người gửi. `EVENT ITEM_OPEN`, `EVENT BID_UPDATED`, `EVENT WARNING`, `EVENT SOLD` và `EVENT UNSOLD` là thông báo chung cho thành viên trong phòng. Dòng `OK ROOMS` báo số dòng `ROOM` tiếp theo.
+**Giao thức theo dòng và phiên đăng nhập** lấy ý tưởng từ HW7/Bài 2. Mỗi lệnh và bản tin kết thúc bằng ký tự xuống dòng. `OK` và `ERR` là phản hồi riêng cho người gửi. `EVENT ITEM_OPEN`, `EVENT BID_UPDATED`, `EVENT WARNING`, `EVENT SOLD` và `EVENT UNSOLD` là thông báo chung cho thành viên trong phòng. Dòng `OK ROOMS` báo số dòng `ROOM` tiếp theo. Phản hồi `OK STATUS` có thêm trường ` | <tên vật phẩm kế tiếp>` sau mô tả nếu hàng chờ còn vật phẩm.
 
 **Đồng hồ đấu giá** dùng `CLOCK_MONOTONIC`. Server tính thời gian còn lại đến hạn gần nhất trong các phòng và truyền vào `poll()` làm timeout. Khi thức dậy, server kiểm tra các mốc đến hạn, kể cả khi `poll()` thức dậy vì nhận lệnh. Cùng một vòng lặp xử lý lệnh, cập nhật giá và chốt vật phẩm, nên thay đổi trạng thái được thực hiện tuần tự.
 

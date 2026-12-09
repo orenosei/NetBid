@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #define MAX_CLIENTS 64
+#define AUCTION_BID_INCREMENT 10000
 
 typedef void (*DeliverLine)(int client, const char *line);
 

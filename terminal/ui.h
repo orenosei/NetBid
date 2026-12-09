@@ -8,8 +8,6 @@ typedef struct {
     int field, selected_room;
     bool submitted, show_details;
     int64_t target;
-    char target_name[81];
-    int64_t target_price;
     char values[4][241];
 } TerminalUI;
 

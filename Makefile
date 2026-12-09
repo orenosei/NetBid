@@ -18,7 +18,7 @@ client: client.o client_state.o terminal/ui.o io.o
 server.o: server.c auction.h io.h
 auction.o: auction.c auction.h io.h sample_data.h
 client.o: client.c client_state.h terminal/ui.h io.h
-client_state.o: client_state.c client_state.h io.h
+client_state.o: client_state.c client_state.h auction.h io.h
 terminal/ui.o: terminal/ui.c terminal/ui.h client_state.h io.h
 terminal/ui.o: CPPFLAGS += $(CURSES_CFLAGS)
 io.o: io.c io.h

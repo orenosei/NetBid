@@ -1,4 +1,5 @@
 #include "client_state.h"
+#include "auction.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -19,12 +20,27 @@ void client_notice(ClientState *state, NoticeKind kind, const char *text)
     snprintf(state->notice, sizeof(state->notice), "%s", text);
 }
 
-static void record(ClientState *state, const char *format, ...)
+void client_price_text(char output[32], int64_t price)
+{
+    char digits[24];
+    snprintf(digits, sizeof(digits), "%" PRId64, price);
+    size_t length = strlen(digits);
+    char *next = output;
+    for (size_t i = 0; i < length; i++) {
+        if (i > 0 && (length - i) % 3 == 0)
+            *next++ = '.';
+        *next++ = digits[i];
+    }
+    strcpy(next, " đ");
+}
+
+static void record(ClientState *state, ActivityKind kind, const char *format, ...)
 {
     va_list args;
     va_start(args, format);
-    vsnprintf(state->activity[state->activity_next],
-              sizeof(state->activity[0]), format, args);
+    Activity *entry = &state->activity[state->activity_next];
+    entry->kind = kind;
+    vsnprintf(entry->text, sizeof(entry->text), format, args);
     va_end(args);
     state->activity_next = (state->activity_next + 1) % CLIENT_LOG_LIMIT;
     if (state->activity_count < CLIENT_LOG_LIMIT)
@@ -110,6 +126,14 @@ void client_tick(ClientState *state)
         state->next_status_ms = now + 2000;
 }
 
+int64_t client_min_bid(const ItemInfo *item)
+{
+    if (item->price <= 0 || item->buy_now <= item->price ||
+        item->buy_now - item->price <= AUCTION_BID_INCREMENT)
+        return 0;
+    return item->price + AUCTION_BID_INCREMENT;
+}
+
 int client_seconds_left(const ClientState *state)
 {
     if (state->item.deadline_ms == 0)
@@ -123,6 +147,7 @@ static void reset_room(ClientState *state)
     state->room = (RoomInfo){0};
     state->item = (ItemInfo){0};
     state->activity_count = state->activity_next = 0;
+    state->personal = (PersonalUpdate){0};
 }
 
 static void receive_status(ClientState *state, const char *args)
@@ -149,7 +174,15 @@ static void receive_status(ClientState *state, const char *args)
     if (separator == NULL || seconds < 0 || seconds > 180)
         return;
     snprintf(item.name, sizeof(item.name), "%.*s", (int)(separator - name), name);
-    snprintf(item.description, sizeof(item.description), "%s", separator + 3);
+    const char *description = separator + 3;
+    const char *next = strstr(description, " | ");
+    if (next != NULL) {
+        snprintf(item.description, sizeof(item.description), "%.*s",
+                 (int)(next - description), description);
+        snprintf(item.next_name, sizeof(item.next_name), "%s", next + 3);
+    } else {
+        snprintf(item.description, sizeof(item.description), "%s", description);
+    }
 
     // STATUS rounds up to seconds. Keep an existing estimate while it fits
     // the next response so the visible countdown does not jump every refresh.
@@ -175,35 +208,50 @@ static void receive_event(ClientState *state, const char *event, const char *arg
 
     int64_t price;
     int warning;
-    char user[32], method[16];
+    char user[32], method[16], amount[32];
     if (strcmp(event, "ITEM_OPEN") == 0) {
-        record(state, "Mở bán vật phẩm #%" PRId64 ".", id);
-    } else if (strcmp(event, "BID_UPDATED") == 0 &&
-               sscanf(args, "%" SCNd64 " %31s", &price, user) == 2) {
+        client_refresh(state);
+        return;
+    }
+    if (strcmp(event, "BID_UPDATED") == 0 &&
+        sscanf(args, "%" SCNd64 " %31s", &price, user) == 2) {
+        bool my_bid = strcmp(user, state->username) == 0;
+        if (my_bid)
+            state->personal = (PersonalUpdate){0};
         if (state->item.id == id) {
+            if (!my_bid && strcmp(state->item.leader, state->username) == 0)
+                state->personal = (PersonalUpdate){PERSONAL_OUTBID, id, price};
             state->item.price = price;
             state->item.warnings = 0;
             state->item.deadline_ms = 0;
             strcpy(state->item.leader, user);
         }
-        record(state, "%s đặt giá %" PRId64 " đ cho #%" PRId64 ".", user, price, id);
+        client_price_text(amount, price);
+        record(state, ACTIVITY_BID, "%s đặt %s", my_bid ? "Bạn" : user, amount);
     } else if (strcmp(event, "WARNING") == 0 &&
                sscanf(args, "%d", &warning) == 1) {
         if (state->item.id == id) {
             state->item.warnings = warning;
             state->item.deadline_ms = 0;
         }
-        record(state, "Cảnh báo %d/3 cho vật phẩm #%" PRId64 ".", warning, id);
+        if (warning == 2)
+            record(state, ACTIVITY_WARNING, "Sắp chốt vật phẩm #%" PRId64 ".", id);
     } else if (strcmp(event, "SOLD") == 0 &&
-               sscanf(args, "%31s %" SCNd64 " %15s",
-                      user, &price, method) == 3) {
+               sscanf(args, "%31s %" SCNd64 " %15s", user, &price, method) == 3) {
+        bool buy_now = strcmp(method, "BUY_NOW") == 0;
+        if (strcmp(user, state->username) == 0)
+            state->personal = (PersonalUpdate){buy_now ? PERSONAL_BOUGHT : PERSONAL_WON,
+                                              id, price};
+        else if (state->personal.kind == PERSONAL_OUTBID && state->personal.item_id == id)
+            state->personal = (PersonalUpdate){0};
+
         state->item = (ItemInfo){0};
-        record(state, "%s %s #%" PRId64 " với giá %" PRId64 " đ.",
-               user, strcmp(method, "BUY_NOW") == 0 ? "mua ngay" : "thắng", id, price);
-        client_notice(state, NOTICE_OK, "Đã chốt giao dịch.");
+        client_price_text(amount, price);
+        record(state, ACTIVITY_RESULT, "%s %s #%" PRId64 " · %s",
+               user, buy_now ? "mua ngay" : "thắng", id, amount);
     } else if (strcmp(event, "UNSOLD") == 0) {
         state->item = (ItemInfo){0};
-        record(state, "Vật phẩm #%" PRId64 " hết giờ, chưa bán.", id);
+        record(state, ACTIVITY_RESULT, "#%" PRId64 " hết giờ, chưa bán.", id);
     } else {
         return;
     }
@@ -255,6 +303,7 @@ static void receive_ok(ClientState *state, const char *command, const char *args
     if (state->pending != ACTION_NONE && strcmp(command, commands[state->pending]) == 0) {
         state->pending = ACTION_NONE;
         state->last_action_ok = true;
+        client_notice(state, NOTICE_INFO, "");
     }
     if (strcmp(command, "LOGIN") == 0) {
         snprintf(state->username, sizeof(state->username), "%.31s", args);
@@ -268,7 +317,6 @@ static void receive_ok(ClientState *state, const char *command, const char *args
         reset_room(state);
         sscanf(args, "%d | %64[^\n]", &state->room.id, state->room.name);
         client_refresh(state);
-        client_notice(state, NOTICE_OK, "Bạn đã vào phòng.");
     } else if (strcmp(command, "LEAVE") == 0) {
         reset_room(state);
         queue_line(state->outgoing, "ROOMS");
@@ -281,13 +329,8 @@ static void receive_ok(ClientState *state, const char *command, const char *args
         int64_t id;
         int waiting;
         if (sscanf(args, "%" SCNd64 " %d", &id, &waiting) == 2 && waiting > 0)
-            record(state, "Đã đưa #%" PRId64 " vào hàng đợi (vị trí %d).", id, waiting);
+            client_notice(state, NOTICE_OK, "Đã thêm vào hàng chờ bán.");
         client_refresh(state);
-        client_notice(state, NOTICE_OK, "Đã nhận đăng bán vật phẩm.");
-    } else if (strcmp(command, "BID") == 0) {
-        client_notice(state, NOTICE_OK, "Đã nhận giá đặt.");
-    } else if (strcmp(command, "BUY") == 0) {
-        client_notice(state, NOTICE_OK, "Đã nhận lệnh mua ngay.");
     }
 }
 
